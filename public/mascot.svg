@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 310 140">
+<defs><linearGradient id="a" x2=".6" y2="1"><stop stop-color="#9576ff"/><stop offset="1" stop-color="#5830ed"/></linearGradient></defs>
+<g stroke="#281952" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round">
+<g transform="rotate(13 188 78)"><rect x="144" y="34" width="93" height="90" rx="21" fill="#281952"/><rect x="144" y="28" width="93" height="90" rx="21" fill="#ffce46"/><path d="M182 71l14 14 24-32" fill="none" stroke-width="10"/></g>
+<g transform="rotate(-10 133 74)"><rect x="81" y="24" width="109" height="104" rx="26" fill="#281952"/><rect x="81" y="18" width="109" height="104" rx="26" fill="url(#a)"/><path d="M94 41q3-11 17-11" fill="none" stroke="#c6adff" stroke-width="5"/><g fill="#fff"><ellipse cx="121" cy="63" rx="14" ry="20"/><ellipse cx="151" cy="63" rx="14" ry="20"/></g><g fill="#281952"><ellipse cx="125" cy="65" rx="5" ry="10"/><ellipse cx="155" cy="65" rx="5" ry="10"/></g><path d="M119 90q16 22 34 0" fill="none"/><path stroke="#ff9ec8" stroke-width="6" d="M100 84h7m58 0h7"/></g>
+<path d="M41 39l5 14 14 5-14 5-5 14-5-14-14-5 14-5Z" fill="#ffcf4c"/>
+<path d="M269 70l4 10 11 4-11 4-4 11-4-11-11-4 11-4Z" fill="#a386ff"/>
+<path d="M245 28l10-13m1 24 16-6M61 100l-10 8" stroke="#6b49ef" stroke-width="6"/>
+</g></svg>

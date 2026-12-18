@@ -1,0 +1,11 @@
+node_modules
+dist
+output
+.env*
+data
+.git
+*.sqlite*
+quizzes
+backups
+*.xlsx
+*.tar.gz

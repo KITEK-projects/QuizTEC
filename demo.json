@@ -1,0 +1,35 @@
+{
+  "title": "Основы JavaScript",
+  "shuffleAnswers": true,
+  "shuffleQuestions": false,
+  "questions": [
+    {
+      "type": "single_choice",
+      "text": "Что вернёт typeof null?",
+      "options": [
+        { "id": "a", "text": "null" },
+        { "id": "b", "text": "object" },
+        { "id": "c", "text": "undefined" }
+      ],
+      "correctAnswers": ["b"],
+      "timeLimit": 15
+    },
+    {
+      "type": "text",
+      "text": "Каким ключевым словом объявляют константу?",
+      "correctAnswers": ["const"],
+      "timeLimit": 15
+    },
+    {
+      "type": "matching",
+      "text": "Сопоставьте выражения с результатами",
+      "options": [
+        { "id": "a", "text": "2 ** 3" },
+        { "id": "b", "text": "9 % 2" },
+        { "id": "c", "text": "5 + 6" }
+      ],
+      "correctAnswers": ["8", "1", "11"],
+      "timeLimit": 20
+    }
+  ]
+}

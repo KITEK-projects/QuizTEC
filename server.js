@@ -1,0 +1,605 @@
+import {
+  collect,
+  storeImages,
+  parseSource,
+  validate,
+  publicQuiz,
+  forQuestion,
+} from "./media.js";
+import { cost } from "./scoring.js";
+import { hasProfanity } from "./profanity.js";
+import { scan } from "./scan.js";
+import express from "express";
+import { rateLimit } from "express-rate-limit";
+import { createServer } from "node:http";
+import {
+  randomBytes,
+  randomInt,
+  randomUUID,
+  scrypt,
+  timingSafeEqual,
+} from "node:crypto";
+import { promisify } from "node:util";
+import { Server } from "socket.io";
+import { records, save, list } from "./db.js";
+import {
+  quiz,
+  player,
+  current,
+  grade,
+  report,
+  answerPoints,
+  ranking,
+  advance,
+} from "./quiz.js";
+import demo from "./demo.json" with { type: "json" };
+const app = express(),
+  http = createServer(app),
+  io = new Server(http);
+const token = () => randomBytes(24).toString("hex");
+const setup = process.env.SETUP_CODE || token().slice(0, 12);
+if (!records.has("admin") && !process.env.SETUP_CODE)
+  console.log("Код настройки:", setup);
+if (!records.has("quiz:demo"))
+  await save("quiz:demo", { id: "demo", ...quiz.parse(demo) });
+const sessions = new Map();
+setInterval(() => {
+  for (const [id, s] of sessions)
+    if (s.until <= Date.now()) sessions.delete(id);
+}, 3600000).unref();
+const fail = (msg = "Нет доступа", status = 403) => {
+  throw Object.assign(Error(msg), { status });
+};
+const str = (v, n = 40) =>
+  typeof v === "string" && v.trim() && v.trim().length <= n
+    ? v.trim()
+    : fail("Проверьте поля формы", 400);
+const hash = async (p, s) =>
+  Buffer.from(await promisify(scrypt)(str(p, 128), s, 64)).toString("hex");
+const timer = new Map();
+let queue = Promise.resolve();
+function write(fn) {
+  const result = queue.then(fn);
+  queue = result.catch(() => {});
+  return result;
+}
+function schedule(g) {
+  clearTimeout(timer.get(g.code));
+  timer.delete(g.code);
+  if (!g.end || g.paused != null) return;
+  timer.set(
+    g.code,
+    setTimeout(
+      () =>
+        write(async () => {
+          if (records.get("game:" + g.code) !== g) return;
+          const next = structuredClone(g);
+          advance(next);
+          await commit(next);
+        }).catch((e) => {
+          console.error(e);
+          setTimeout(() => schedule(records.get("game:" + g.code)), 2000);
+        }),
+      Math.max(0, g.end - Date.now()),
+    ),
+  );
+}
+async function commit(g) {
+  await save("game:" + g.code, g);
+  schedule(g);
+  io.to(g.code).emit("sync");
+}
+for (const g of list("game")) schedule(g);
+io.on("connection", (s) =>
+  s.on("watch", (code) => {
+    if (typeof code === "string" && /^\d{6}$/.test(code)) s.join(code);
+  }),
+);
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+  res.set({
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "Content-Security-Policy":
+      "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+  });
+  next();
+});
+app.get("/healthz", (req, res) => res.json({ ok: true }));
+app.use(express.static("dist"));
+app.use("/api", (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  if (req.method === "POST" && (req.get("x-quiz") !== "1" || !req.is("json")))
+    return res.sendStatus(403);
+  const cookies = Object.fromEntries(
+    (req.headers.cookie || "").split(";").map((s) => s.trim().split("=")),
+  );
+  const auth = sessions.get(cookies.auth);
+  if (auth && auth.until > Date.now()) req.user = records.get(auth.key);
+  if (req.user?.disabled) delete req.user;
+  req.sid = cookies.auth;
+  req.guest = cookies.guest;
+  next();
+});
+const admin = (req) => {
+  if (req.user?.role !== "admin") fail();
+};
+app.use(
+  "/api/quiz",
+  (req, res, next) => {
+    admin(req);
+    next();
+  },
+  express.json({ limit: "17mb" }),
+);
+app.use("/api", express.json({ limit: "1mb" }));
+const cookie = (res, key, val) =>
+  res.cookie(key, val, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.COOKIE_SECURE === "true",
+    maxAge: key === "guest" ? 86400000 * 30 : 43200000,
+  });
+const info = (g) => ({
+  code: g.code,
+  title: g.quiz.title,
+  group: g.group,
+  date: g.date,
+  phase: g.phase,
+  results: ranking(g),
+});
+app.get("/api/state", (req, res) => {
+  const u = req.user;
+  const result = {
+    setup: !records.has("admin"),
+    role: u?.role,
+    login: u?.login,
+    group: u?.group,
+  };
+  if (u) {
+    result.games = list("game")
+      .filter(
+        (g) =>
+          u.role === "admin" || (g.group === u.group && g.phase === "finished"),
+      )
+      .map(info);
+    if (u.role === "admin") {
+      result.quizzes = list("quiz").map(publicQuiz);
+      result.mods = list("mod").map(({ login, group, disabled }) => ({
+        login,
+        group,
+        disabled,
+      }));
+      result.apiEnabled = Boolean(process.env.RESULTS_API_KEY?.length >= 32);
+    }
+  }
+  res.json(result);
+});
+app.get("/api/image/:hash", (req, res) => {
+  const { hash } = req.params;
+  if (req.user?.role !== "admin") {
+    const g = records.get("game:" + req.query.game);
+    const p = g?.players.find((x) => x.guest === req.guest);
+    if (!p) fail();
+    const visible =
+      g.phase === "finished"
+        ? g.quiz.images
+        : forQuestion(g.quiz, p.order[g.round]);
+    if (!Object.values(visible ?? {}).includes(hash)) fail();
+  }
+  const image = records.get("image:" + hash);
+  if (!image) fail("Изображение не найдено", 404);
+  res
+    .set({
+      "Content-Type": image.type,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Cache-Control": "private, no-cache",
+    })
+    .send(Buffer.from(image.base64, "base64"));
+});
+function readResults(req, res, next) {
+  if (req.user?.role === "admin") return next();
+  const key = process.env.RESULTS_API_KEY;
+  const auth = Buffer.from(req.get("authorization") || "");
+  const expected = Buffer.from("Bearer " + key);
+  if (
+    !key ||
+    key.length < 32 ||
+    auth.length !== expected.length ||
+    !timingSafeEqual(auth, expected)
+  )
+    fail();
+  next();
+}
+app.get("/api/v1/games", readResults, (req, res) => {
+  res.json(
+    list("game")
+      .filter(
+        (g) =>
+          g.phase === "finished" &&
+          (!req.query.group || req.query.group === g.group),
+      )
+      .sort((a, b) => b.date - a.date)
+      .map((g) => ({
+        code: g.code,
+        title: g.quiz.title,
+        date: g.date,
+        group: g.group,
+      })),
+  );
+});
+app.get("/api/v1/games/:code/results", readResults, (req, res) => {
+  const g = records.get("game:" + req.params.code);
+  if (!g) fail("Игра не найдена", 404);
+  if (g.phase !== "finished" && req.user?.role !== "admin")
+    fail("Игра ещё идёт", 409);
+  res.json(info(g));
+});
+app.get("/api/game/:code", (req, res) => {
+  const g = records.get("game:" + req.params.code);
+  if (!g) fail("Комната не найдена", 404);
+  const p = g.players.find((x) => x.guest === req.guest);
+  const screen = req.query.host === "screen";
+  const host = req.user?.role === "admin" && (req.query.host === "1" || screen);
+  if (req.query.host && !host) fail();
+  if (!p && !host) fail();
+  const data = {
+    ...info(g),
+    host,
+    round: g.round,
+    total: g.quiz.questions.length,
+    end: g.end,
+    paused: g.paused,
+    now: Date.now(),
+    mixed: g.quiz.shuffleQuestions,
+    participants: g.players.length,
+    duration: g.duration,
+    answered: g.players.filter((x) => x.answers[g.round]).length,
+  };
+  if ((!host || screen) && g.phase === "question") data.results = [];
+  if (g.phase === "question" || g.phase === "reveal") {
+    const i = host ? g.round : p.order[g.round];
+    const q = g.quiz.questions[i];
+    if (!host || !data.mixed) {
+      const { text, type, options, correctAnswers } = q;
+      data.question = {
+        points: cost(q, g.quiz.scoring),
+        images: forQuestion(g.quiz, i),
+        text,
+        type,
+        options: host ? options : p.options[i].map((j) => options[j]),
+        right:
+          type === "matching"
+            ? host
+              ? [...correctAnswers].sort()
+              : p.right[i].map((j) => correctAnswers[j])
+            : [],
+      };
+      if (g.phase === "reveal" && !data.mixed) data.solution = solution(q);
+    }
+  }
+  if (host) {
+    if (screen) return res.json(data);
+    data.events = g.events ?? [];
+    if (g.phase === "finished")
+      data.analysis = report(g).map((q, i) => ({
+        ...q,
+        images: forQuestion(g.quiz, i),
+      }));
+    data.skipped = g.players
+      .filter((x) => x.answers[g.round]?.skip)
+      .map((x) => x.name);
+  } else {
+    data.me = p.name;
+    data.answer = p.answers[g.round]?.skip
+      ? "skip"
+      : p.answers[g.round]
+        ? "accepted"
+        : null;
+    if (g.phase === "finished")
+      data.review = p.order.map((i, round) => ({
+        earned: p.answers[round]?.earned,
+        correct: p.answers[round]?.correct,
+        images: forQuestion(g.quiz, i),
+        text: g.quiz.questions[i].text,
+        solution: solution(g.quiz.questions[i]),
+      }));
+  }
+  res.json(data);
+});
+function solution(q) {
+  if (q.type === "text") return q.correctAnswers.join(" / ");
+  if (q.type === "matching")
+    return q.options
+      .map((o, i) => o.text + " → " + q.correctAnswers[i])
+      .join("\n\n");
+  return q.options
+    .filter((o) => q.correctAnswers.includes(o.id))
+    .map((o) => o.text)
+    .join("\n\n");
+}
+app.use(
+  "/api/login",
+  rateLimit({
+    windowMs: 60000,
+    limit: 12,
+    skipSuccessfulRequests: true,
+    message: { error: "Повторите через минуту" },
+  }),
+);
+let scanning = false;
+app.post("/api/scan", async (req, res) => {
+  admin(req);
+  if (scanning) fail("Сканирование уже запущено", 409);
+  scanning = true;
+  try {
+    res.json(await scan(write));
+  } finally {
+    scanning = false;
+  }
+});
+app.post("/api/:action", async (req, res) => {
+  if (!req.body || typeof req.body !== "object") fail("Ожидается JSON", 400);
+  const action = req.params.action,
+    b = req.body;
+  const result = await write(async () => {
+    if (action === "forget") {
+      res.clearCookie("guest");
+      return {};
+    }
+    if (action === "access") {
+      admin(req);
+      const key = "mod:" + str(b.login);
+      const user = records.get(key);
+      if (!user || typeof b.disabled !== "boolean") fail();
+      await save(key, { ...user, disabled: b.disabled });
+      for (const [sid, v] of sessions) if (v.key === key) sessions.delete(sid);
+      return {};
+    }
+    if (action === "logout") {
+      sessions.delete(req.sid);
+      res.clearCookie("auth");
+      return {};
+    }
+    if (action === "login" || action === "moderator") {
+      const login = str(b.login),
+        key =
+          action === "moderator"
+            ? "mod:" + login
+            : !records.has("admin") || records.get("admin").login === login
+              ? "admin"
+              : "mod:" + login;
+      if (action === "moderator") {
+        admin(req);
+        if (records.has(key) || login === req.user.login)
+          fail("Логин занят", 400);
+      }
+      if (action === "moderator" || !records.has("admin")) {
+        if (key === "admin" && b.setup !== setup)
+          fail("Неверный код настройки");
+        if (str(b.password, 128).length < 8) fail("Минимум 8 символов", 400);
+        const salt = token();
+        await save(key, {
+          login,
+          salt,
+          password: await hash(b.password, salt),
+          role: key === "admin" ? "admin" : "moderator",
+          group: key === "admin" ? null : str(b.group),
+        });
+        if (action === "moderator") return {};
+      } else {
+        const u = records.get(key);
+        if (
+          !u ||
+          u.disabled ||
+          !timingSafeEqual(
+            Buffer.from(u.password),
+            Buffer.from(await hash(b.password, u.salt)),
+          )
+        )
+          fail("Неверный логин или пароль");
+      }
+      const id = token();
+      sessions.set(id, { key, until: Date.now() + 43200000 });
+      cookie(res, "auth", id);
+      return {};
+    }
+    if (action === "quiz") {
+      admin(req);
+      let parsed, images, pending;
+      try {
+        const raw =
+          b.source !== undefined ? parseSource(b.source, b.filename) : b.quiz;
+        parsed = validate(raw);
+        const existing = b.id ? records.get("quiz:" + b.id)?.images : undefined;
+        ({ images, pending } = await collect(
+          parsed.refs,
+          { ...raw.images, ...b.uploads },
+          existing,
+        ));
+      } catch (e) {
+        fail("Ошибка импорта — " + e.message, 400);
+      }
+      const same = list("quiz").find((q) => q.title === parsed.data.title);
+      if (b.id && same && same.id !== b.id)
+        fail("Такое название уже занято", 409);
+      const id = b.id || same?.id || randomUUID();
+      if (b.id && !records.has("quiz:" + id)) fail();
+      await storeImages(pending);
+      await save("quiz:" + id, {
+        id,
+        ...parsed.data,
+        checksum: same?.checksum,
+        sourceHash: same?.sourceHash,
+        sourceRefs: same?.sourceRefs,
+        sourceEmbedded: same?.sourceEmbedded,
+        images,
+        refs: parsed.refs,
+      });
+      return { id };
+    }
+    if (action === "create") {
+      admin(req);
+      const test = records.get("quiz:" + b.id);
+      if (!test) fail();
+      let code;
+      do {
+        code = String(randomInt(100000, 1000000));
+      } while (records.has("game:" + code));
+      await commit({
+        code,
+        quiz: structuredClone(test),
+        group: str(b.group),
+        date: Date.now(),
+        phase: "lobby",
+        round: -1,
+        players: [],
+      });
+      return { code };
+    }
+    const g = structuredClone(records.get("game:" + b.code));
+    if (g && action === "adjust") {
+      admin(req);
+      const p = g.players.find((x) => x.name === b.name);
+      if (
+        !p ||
+        g.phase !== "finished" ||
+        !Number.isFinite(b.score) ||
+        b.score < 0 ||
+        b.score > 10000000
+      )
+        fail("Проверьте участника и баллы", 400);
+      if (p.score !== b.previous)
+        fail("Счёт изменился, обновите страницу", 409);
+      const score = Math.round(b.score * 100) / 100;
+      (g.events ??= []).push({
+        time: Date.now(),
+        name: p.name,
+        action: "Коррекция",
+        from: p.score,
+        to: score,
+        reason: str(b.reason, 200),
+      });
+      p.score = score;
+      await commit(g);
+      return {};
+    }
+    if (!g || g.phase === "finished")
+      fail("Комната не найдена или игра завершена", 404);
+    if (action === "join") {
+      const name = str(b.name, 32)
+        .replace(/[\p{Cf}\p{Cc}]/gu, "")
+        .trim();
+      if (!name) fail("Введите ник", 422);
+      if (hasProfanity(name))
+        fail("В нике есть недопустимое выражение. Введите другой ник.", 422);
+      const old = g.players.find((p) => p.guest === req.guest);
+      if (!old) {
+        if (g.players.some((p) => p.name.toLowerCase() === name.toLowerCase()))
+          fail("Ник уже занят", 400);
+        if (g.players.length >= 100) fail("Комната заполнена", 400);
+        const guest = /^[a-f0-9]{48}$/.test(req.guest) ? req.guest : token();
+        g.players.push({ ...player(name, g.quiz), guest });
+        cookie(res, "guest", guest);
+      }
+    } else if (action === "answer" || action === "skip") {
+      const p = g.players.find((x) => x.guest === req.guest);
+      if (
+        !p ||
+        g.phase !== "question" ||
+        g.paused != null ||
+        Date.now() >= g.end ||
+        g.round !== b.round ||
+        p.answers[g.round]
+      )
+        fail("Приём ответов закрыт", 409);
+      const q = current(g, p),
+        skip = action === "skip";
+      if (
+        !skip &&
+        (!Array.isArray(b.values) ||
+          !b.values.length ||
+          b.values.length > 12 ||
+          !b.values.every(
+            (v) => typeof v === "string" && v.trim() && v.length <= 500,
+          ))
+      )
+        fail("Введите или выберите ответ", 400);
+      const remaining = Math.max(0, g.end - Date.now());
+      const duration = g.duration ?? q.timeLimit * 1000;
+      const earned = skip
+        ? 0
+        : answerPoints(q, b.values, g.quiz.scoring, remaining / duration);
+      const correct = !skip && grade(q, b.values);
+      if (skip)
+        (g.events ??= []).push({
+          time: Date.now(),
+          round: g.round + 1,
+          name: p.name,
+          action: "Страница скрыта",
+        });
+      p.score = Math.round((p.score + earned) * 100) / 100;
+      if (correct) p.correct++;
+      p.answers[g.round] = {
+        skip,
+        correct,
+        earned,
+        elapsed: Math.max(0, duration - remaining),
+      };
+    } else {
+      admin(req);
+      if (b.round !== undefined && b.round !== g.round)
+        fail("Раунд уже сменился", 409);
+      if (
+        action === "extend" &&
+        g.phase === "question" &&
+        (g.paused != null || Date.now() < g.end)
+      ) {
+        g.duration =
+          (g.duration ?? g.quiz.questions[g.round].timeLimit * 1000) + 10000;
+        if (g.paused != null) g.paused += 10000;
+        else g.end += 10000;
+      } else if (action === "next" && g.phase === "reveal" && g.paused == null)
+        advance(g);
+      else if (action === "start" && g.phase === "lobby" && g.players.length)
+        advance(g);
+      else if (action === "pause" && g.end > Date.now() && g.paused == null)
+        g.paused = Math.max(0, g.end - Date.now());
+      else if (action === "resume" && g.paused != null) {
+        g.end = Date.now() + g.paused;
+        delete g.paused;
+      } else if (action === "restore" && g.phase === "question") {
+        const p = g.players.find((x) => x.name === b.name);
+        if (!p?.answers[g.round]?.skip) fail();
+        p.answers[g.round] = null;
+        (g.events ??= []).push({
+          time: Date.now(),
+          round: g.round + 1,
+          name: p.name,
+          action: "Пропуск отменён",
+        });
+      } else if (action === "finish") {
+        g.phase = "finished";
+        g.end = null;
+        delete g.paused;
+      } else fail("Действие недоступно", 400);
+    }
+    await commit(g);
+    return { code: g.code };
+  });
+  res.json(result);
+});
+app.use("/api", (req, res) => res.sendStatus(404));
+app.get("/{*path}", (req, res) =>
+  res.sendFile("dist/index.html", { root: process.cwd() }),
+);
+app.use((err, req, res, next) => {
+  if (!err.status) console.error(err);
+  res
+    .status(err.status || 500)
+    .json({ error: err.status ? err.message : "Ошибка сервера" });
+});
+http.listen(process.env.PORT || 3000, () => console.log("QuizTEC готов"));

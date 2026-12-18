@@ -1,0 +1,14 @@
+services:
+  quiztec:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "${BIND_ADDRESS:-0.0.0.0}:${PORT:-3000}:${PORT:-3000}"
+    volumes:
+      - quiztec_data:/app/data
+      - ./quizzes:/app/quizzes:ro
+volumes:
+  quiztec_data:

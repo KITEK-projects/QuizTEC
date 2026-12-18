@@ -1,0 +1,23 @@
+{
+  "title": "JavaScript — читаем схему",
+  "questions": [
+    {
+      "type": "single_choice",
+      "text": "## Как получить результат на схеме?\n\n![Преобразование массива](images/array.svg)\n\nВыберите **один** вариант для массива `nums`.",
+      "options": [
+        { "id": "a", "text": "```javascript\nnums.map(n => n * 2)\n```" },
+        { "id": "b", "text": "```javascript\nnums.filter(n => n * 2)\n```" }
+      ],
+      "correctAnswers": ["a"]
+    },
+    {
+      "type": "single_choice",
+      "text": "Какая схема показывает удвоение каждого числа?",
+      "options": [
+        { "id": "a", "text": "![Схема 1](images/array.svg)" },
+        { "id": "b", "text": "`[1, 2, 3] → [2, 3, 4]`" }
+      ],
+      "correctAnswers": ["a"]
+    }
+  ]
+}

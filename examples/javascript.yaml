@@ -1,0 +1,104 @@
+# QuizTEC · пример для генерации викторин
+# title определяет, какой тест обновить при следующем импорте.
+title: "JavaScript — массивы и методы"
+shuffleQuestions: false
+shuffleAnswers: true
+
+questions:
+  # Один правильный ответ. После | можно писать Markdown с переносами строк.
+  - type: single_choice
+    timeLimit: 30
+    points: 100
+    text: |
+      ## Что увидим в консоли?
+
+      В массив добавили ещё один элемент. Обратите внимание,
+      **что именно** передаётся в `console.log`.
+
+      ```javascript
+      const tags = ["html", "css"];
+      const result = tags.push("js");
+      console.log(result);
+      ```
+    options:
+      - id: a
+        text: '`["html", "css", "js"]`'
+      - id: b
+        text: '`3`'
+      - id: c
+        text: '`"js"`'
+      - id: d
+        text: "Возникнет **ошибка**"
+    correctAnswers: [b]
+
+  # Несколько ответов. Блоки кода можно использовать и в вариантах.
+  - type: multiple_choice
+    timeLimit: 45
+    points: 150
+    text: |
+      ## Как получить новый массив?
+
+      ![Преобразование массива чисел](images/array.svg)
+
+      Выберите **все** фрагменты, которые дают результат на схеме
+      и оставляют исходный массив `nums` без изменений.
+
+      ```javascript
+      const nums = [1, 2, 3];
+      ```
+    options:
+      - id: a
+        text: |
+          ```javascript
+          const result = nums.map(n => n * 2);
+          ```
+      - id: b
+        text: |
+          ```javascript
+          const result = nums.filter(n => n * 2);
+          ```
+      - id: c
+        text: |
+          ```javascript
+          const result = [];
+          for (const n of nums) {
+            result.push(n + n);
+          }
+          ```
+    correctAnswers: [a, c]
+
+  # Свободный ввод. Эталоны — обычные строки, без разметки.
+  - type: text
+    timeLimit: 25
+    points: 100
+    text: |
+      ## Найдите индекс
+
+      ```javascript
+      const scores = [8, 12, 12, 20];
+      console.log(scores.indexOf(12));
+      ```
+
+      Введите **одно число**.
+    correctAnswers: ["1"]
+
+  # Сопоставление. Порядок правой колонки здесь соответствует левой.
+  - type: matching
+    timeLimit: 45
+    points: 200
+    text: |
+      ## Что делает каждый метод?
+
+      Сопоставьте вызов слева с его действием справа.
+      Считайте, что массив `items` **не пуст**.
+    options:
+      - id: a
+        text: '`items.pop()`'
+      - id: b
+        text: '`items.shift()`'
+      - id: c
+        text: '`items.includes(5)`'
+    correctAnswers:
+      - "Удаляет и возвращает последний элемент"
+      - "Удаляет и возвращает первый элемент"
+      - "Проверяет, есть ли в массиве число 5"

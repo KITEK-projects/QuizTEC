@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 94" width="520" height="94" role="img" aria-labelledby="desc">
+  <title id="desc">Массив [1, 2, 3] превращается в [2, 4, 6]</title>
+  <rect width="520" height="94" rx="18" fill="#f5f4fe"/>
+  <path d="M225 47h68m-13-13 13 13-13 13" fill="none" stroke="#6643ef" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g text-anchor="middle" font-family="monospace" font-size="29" font-weight="bold">
+    <text x="114" y="56" fill="#211d39">[1, 2, 3]</text>
+    <text x="406" y="56" fill="#5432d1">[2, 4, 6]</text>
+  </g>
+</svg>

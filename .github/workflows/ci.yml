@@ -1,0 +1,64 @@
+name: QuizTEC
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-test
+          POSTGRES_DB: quiztec_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 15
+      maria:
+        image: mariadb:11
+        env:
+          MARIADB_DATABASE: quiztec_test
+          MARIADB_USER: quiztec
+          MARIADB_PASSWORD: local-test
+          MARIADB_RANDOM_ROOT_PASSWORD: '1'
+        ports: ['3306:3306']
+        options: --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run browser
+      - run: npm run rehearsal
+      - name: Проверка PostgreSQL и MariaDB
+        env:
+          TEST_DB_NAME: quiztec_test
+          TEST_DB_HOST: 127.0.0.1
+          TEST_DB_PASSWORD: local-test
+        run: |
+          TEST_DB_TYPE=postgres TEST_DB_PORT=5432 TEST_DB_USER=postgres npm run rehearsal
+          TEST_DB_TYPE=mariadb TEST_DB_PORT=3306 TEST_DB_USER=quiztec npm run rehearsal
+      - name: Проверка контейнера и сохранности тома
+        run: |
+          docker compose up -d --build --wait --wait-timeout 90
+          docker compose exec -T quiztec node scripts/backup.mjs backup data/check.sqlite
+          docker compose up -d --force-recreate --wait --wait-timeout 90
+          docker compose exec -T quiztec node scripts/backup.mjs restore data/check.sqlite data/restored.sqlite
+          docker compose down
+  deploy:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && vars.QUIZTEC_DEPLOY == 'enabled'
+    runs-on: [self-hosted, quiztec]
+    environment: college
+    concurrency: quiztec-college
+    steps:
+      - uses: actions/checkout@v4
+      - name: Обновить только QuizTEC
+        run: bash scripts/deploy.sh
