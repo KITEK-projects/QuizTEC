@@ -68,6 +68,26 @@ try {
     [375, 1200].map(async (w) => {
       const p = await page(w);
       await p.goto(base + "/join/" + code);
+      if (w === 375) {
+        const input = p.getByLabel("Файл аватара");
+        await input.setInputFiles({
+          name: "broken.png",
+          mimeType: "image/png",
+          buffer: Buffer.from("broken"),
+        });
+        await p.getByText(/Картинка не открывается/).waitFor();
+        const sample = await p.locator(".mascot").screenshot();
+        await input.setInputFiles({
+          name: "test.png",
+          mimeType: "image/png",
+          buffer: sample,
+        });
+        await p.getByAltText("Предпросмотр аватара").waitFor();
+        await p.screenshot({
+          path: "output/playwright/photo.png",
+          fullPage: true,
+        });
+      }
       await p.fill("[name=name]", w === 375 ? "Иван Иванов" : "Сергей");
       await p.locator("[name=name]").press("Enter");
       await p.waitForURL("**/play/*");
@@ -78,6 +98,18 @@ try {
   await projection.goto(base + "/screen/" + code);
   await projection.getByText("Код игры " + code).waitFor();
   assert.equal(await projection.getByText("Начать игру").count(), 0);
+  for (const p of [h, projection, a, b]) {
+    const face = p.locator(".rank img.face");
+    await face.waitFor();
+    assert.equal(
+      await face.evaluate(async (img) => {
+        await img.decode();
+        return img.naturalWidth;
+      }),
+      96,
+    );
+  }
+  assert.equal(await projection.locator(".hidePhoto").count(), 0);
   await click(h, "Начать игру");
   await projection.getByText("object", { exact: true }).waitFor();
   assert.equal(await projection.getByText("Пауза").count(), 0);
@@ -101,6 +133,10 @@ try {
   assert(
     await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
   );
+  await a.locator(".podium img.face").waitFor();
+  await h.getByRole("button", { name: "Убрать фото Иван Иванов" }).click();
+  await a.locator(".podium img.face").waitFor({ state: "detached" });
+  await projection.locator(".rank img.face").waitFor({ state: "detached" });
   const get = async (text, file) => {
     const dl = h.waitForEvent("download");
     await click(h, text);

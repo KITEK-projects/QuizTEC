@@ -1,6 +1,7 @@
 import {
   GameOptions,
   Avatar,
+  Face,
   Sound,
   Timer,
   ReactionBar,
@@ -132,6 +133,7 @@ function App() {
   );
 }
 function Join() {
+  const [photo, setPhoto] = useState(null);
   const [nickError, setNickError] = useState("");
   const nickInput = React.useRef(null);
   const [code, set] = useState(id || ""),
@@ -145,7 +147,8 @@ function Join() {
         <form
           onSubmit={submit(async (b) => {
             try {
-              await api("join", { ...b, code });
+              if (photo?.busy) return;
+              await api("join", { ...b, code, photo: photo?.pixels });
             } catch (e) {
               if (e.status !== 422) throw e;
               setNickError(e.message);
@@ -196,7 +199,7 @@ function Join() {
               />
             </div>
           </label>
-          <Avatar />
+          <Avatar photo={photo} setPhoto={setPhoto} />
           {localStorage.nick && (
             <button
               className="forget"
@@ -217,7 +220,10 @@ function Join() {
               {nickError}
             </p>
           )}
-          <button className="primary" disabled={Boolean(nickError)}>
+          <button
+            className="primary"
+            disabled={Boolean(nickError) || photo?.busy}
+          >
             Присоединиться <ArrowRight size={21} />
           </button>
         </form>
@@ -986,7 +992,7 @@ function Editor({ item, close }) {
     </form>
   );
 }
-function Board({ g }) {
+function Board({ g, send }) {
   const board = React.useRef(null);
   const old = React.useRef(new Map());
   React.useLayoutEffect(() => {
@@ -1022,7 +1028,7 @@ function Board({ g }) {
         >
           <strong>{g.phase === "lobby" ? "•" : p.place}</strong>
           <span>
-            {p.avatar} {p.name} {p.team && "· " + p.team}
+            <Face player={p} code={g.code} /> {p.name} {p.team && "· " + p.team}
             {p.streak >= 2 && <small> 🔥 {p.streak}</small>}
             {!!p.move && (
               <small className={p.move > 0 ? "gain" : "loss"}>
@@ -1033,6 +1039,21 @@ function Board({ g }) {
             )}
             {g.me === p.name ? " · вы" : ""}
           </span>
+          {host && p.photo && send && (
+            <button
+              className="hidePhoto"
+              title="Убрать фото"
+              aria-label={"Убрать фото " + p.name}
+              onClick={() => {
+                if (
+                  confirm("Убрать фото игрока " + p.name + " для всей комнаты?")
+                )
+                  send("removeAvatar", { name: p.name });
+              }}
+            >
+              <X size={15} />
+            </button>
+          )}
           {g.phase !== "lobby" && <b>{p.score} очк.</b>}
         </div>
       ))}
@@ -1213,7 +1234,7 @@ function Game() {
                   >
                     <strong>{p.place} место</strong>
                     <h2>
-                      {p.avatar} {p.name}
+                      <Face player={p} code={g.code} /> {p.name}
                     </h2>
                     {p.score} очк.
                   </div>
@@ -1342,7 +1363,7 @@ function Game() {
         <section>
           <h2>{lobby ? "Участники · " + g.results.length : "Рейтинг"}</h2>
           {!done && <TeamBoard g={g} />}
-          <Board g={g} />
+          <Board g={g} send={send} />
         </section>
       )}
       {host && done && <Analysis game={g} send={send} />}

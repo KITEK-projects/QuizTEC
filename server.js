@@ -6,6 +6,13 @@ import {
   publicQuiz,
   forQuestion,
 } from "./media.js";
+import {
+  addPhoto,
+  encodePhoto,
+  expireRoom,
+  photoFor,
+  removePhoto,
+} from "./avatar.js";
 import { avatars, teams, reactions, perks, special } from "./gameRules.js";
 import { cost } from "./scoring.js";
 import { hasProfanity } from "./profanity.js";
@@ -90,8 +97,10 @@ function schedule(g) {
     ),
   );
 }
-async function commit(g) {
+async function commit(g, photo) {
   await save("game:" + g.code, g);
+  if (photo) addPhoto(g.code, photo.name, photo.png);
+  if (g.phase === "finished") expireRoom(g.code);
   schedule(g);
   io.to(g.code).emit("sync");
 }
@@ -187,6 +196,24 @@ app.get("/api/state", (req, res) => {
   }
   res.json(result);
 });
+app.get("/api/avatar/:code/:photo", (req, res) => {
+  const { code, photo } = req.params;
+  const g = records.get("game:" + code);
+  if (
+    !g ||
+    (req.user?.role !== "admin" &&
+      !g.players.some((p) => p.guest === req.guest))
+  )
+    fail();
+  const item = g.players
+    .map((p) => photoFor(code, p.name))
+    .find((x) => x?.id === photo);
+  if (!item) fail("Аватар недоступен", 404);
+  res
+    .set("Cross-Origin-Resource-Policy", "same-origin")
+    .type("png")
+    .send(item.png);
+});
 app.get("/api/image/:hash", (req, res) => {
   const { hash } = req.params;
   if (req.user?.role !== "admin") {
@@ -279,6 +306,7 @@ app.get("/api/game/:code", (req, res) => {
   for (const row of data.results) {
     const player = byName.get(row.name);
     row.avatar = player.avatar;
+    row.photo = photoFor(g.code, row.name)?.id;
     row.team = player.team;
   }
   if (!host) {
@@ -570,6 +598,13 @@ app.post("/api/:action", async (req, res) => {
       return { code };
     }
     const g = structuredClone(records.get("game:" + b.code));
+    if (g && action === "removeAvatar") {
+      admin(req);
+      removePhoto(g.code, str(b.name, 32));
+      io.to(g.code).emit("sync");
+      return {};
+    }
+    let photo;
     if (g && action === "adjust") {
       admin(req);
       const p = g.players.find((x) => x.name === b.name);
@@ -621,6 +656,7 @@ app.post("/api/:action", async (req, res) => {
         const avatar = avatars.includes(b.avatar)
           ? b.avatar
           : avatars[g.players.length % avatars.length];
+        if (b.photo != null) photo = { name, png: encodePhoto(b.photo) };
         g.players.push({ ...player(name, g.quiz), guest, team, avatar });
         cookie(res, "guest", guest);
       }
@@ -742,7 +778,7 @@ app.post("/api/:action", async (req, res) => {
         delete g.paused;
       } else fail("Действие недоступно", 400);
     }
-    await commit(g);
+    await commit(g, photo);
     return { code: g.code };
   });
   res.json(result);

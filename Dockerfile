@@ -9,7 +9,7 @@ RUN npm run build
 FROM base
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev && mkdir data && chown node:node data
 COPY --from=build /app/dist dist
-COPY gameRules.js scoring.js media.js markdown.js profanity.js scan.js db.js server.js quiz.js demo.json ./
+COPY avatar.js gameRules.js scoring.js media.js markdown.js profanity.js scan.js db.js server.js quiz.js demo.json ./
 COPY scripts/backup.mjs scripts/backup.mjs
 USER node
 EXPOSE 3000

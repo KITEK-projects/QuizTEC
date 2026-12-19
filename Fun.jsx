@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Clock3, Volume2, VolumeX } from "lucide-react";
+import { Camera, Clock3, Volume2, VolumeX } from "lucide-react";
 import { avatars, perks, reactions, teams } from "./gameRules.js";
 
 export function GameOptions() {
@@ -59,25 +59,142 @@ export function GameOptions() {
     </details>
   );
 }
-export function Avatar() {
+async function thumbnail(file) {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type))
+    throw Error("Выберите JPG, PNG или WebP.");
+  if (file.size > 10 * 1024 * 1024) throw Error("Выберите файл до 10 МБ.");
+  const image = await createImageBitmap(file).catch(() => {
+    throw Error("Картинка не открывается. Выберите другой файл.");
+  });
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 96;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.fillStyle = "#f1edff";
+    ctx.fillRect(0, 0, 96, 96);
+    const side = Math.min(image.width, image.height);
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(
+      image,
+      (image.width - side) / 2,
+      (image.height - side) / 2,
+      side,
+      side,
+      0,
+      0,
+      96,
+      96,
+    );
+    const bytes = ctx.getImageData(0, 0, 96, 96).data;
+    let rgb = "";
+    for (let i = 0; i < bytes.length; i += 4)
+      rgb += String.fromCharCode(bytes[i], bytes[i + 1], bytes[i + 2]);
+    return { preview: canvas.toDataURL(), pixels: btoa(rgb) };
+  } finally {
+    image.close();
+  }
+}
+export function Avatar({ photo, setPhoto }) {
+  const [problem, setProblem] = useState("");
+  const [emoji, pick] = useState(avatars[0]);
+  const field = useRef(),
+    generation = useRef(0);
+  function clear() {
+    generation.current++;
+    setPhoto(null);
+    setProblem("");
+  }
+  async function upload(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    const request = ++generation.current;
+    setProblem("");
+    setPhoto({ busy: true });
+    try {
+      const next = await thumbnail(file);
+      if (request === generation.current) setPhoto(next);
+    } catch (err) {
+      if (request === generation.current) {
+        setPhoto(null);
+        setProblem(err.message);
+      }
+    }
+  }
   return (
-    <details className="avatarPick">
-      <summary>Выбрать аватар</summary>
-      <div>
-        {avatars.map((emoji, i) => (
-          <label key={emoji}>
-            <input
-              type="radio"
-              name="avatar"
-              value={emoji}
-              aria-label={emoji}
-              defaultChecked={i === 0}
-            />
-            <span>{emoji}</span>
-          </label>
-        ))}
+    <div className="photoPick">
+      <div className="photoLine">
+        {photo?.preview ? (
+          <img
+            className="face"
+            alt="Предпросмотр аватара"
+            src={photo.preview}
+          />
+        ) : (
+          <b aria-hidden>{emoji}</b>
+        )}
+        <input
+          ref={field}
+          hidden
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          aria-label="Файл аватара"
+          onChange={upload}
+        />
+        <button
+          type="button"
+          disabled={photo?.busy}
+          onClick={() => field.current.click()}
+        >
+          <Camera size={18} />
+          {photo?.busy ? "Загрузка…" : photo ? "Заменить" : "Загрузить фото"}
+        </button>
+        {photo?.preview && (
+          <button type="button" aria-label="Убрать фото" onClick={clear}>
+            ×
+          </button>
+        )}
       </div>
-    </details>
+      <small>
+        JPG, PNG или WebP до 10 МБ. Аватар увидят игроки и аудитория на
+        проекторе.
+      </small>
+      {problem && <small role="alert">{problem}</small>}
+      <details className="avatarPick">
+        <summary>Выбрать эмодзи</summary>
+        <div>
+          {avatars.map((icon) => (
+            <label key={icon}>
+              <input
+                type="radio"
+                name="avatar"
+                value={icon}
+                aria-label={icon}
+                checked={!photo && emoji === icon}
+                onChange={() => {
+                  clear();
+                  pick(icon);
+                }}
+              />
+              <span>{icon}</span>
+            </label>
+          ))}
+        </div>
+      </details>
+    </div>
+  );
+}
+
+export function Face({ player, code }) {
+  const [failed, mark] = useState();
+  if (!player.photo || failed === player.photo) return player.avatar;
+  return (
+    <img
+      className="face"
+      alt=""
+      src={"/api/avatar/" + code + "/" + player.photo}
+      onError={() => mark(player.photo)}
+    />
   );
 }
 

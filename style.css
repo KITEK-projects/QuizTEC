@@ -829,3 +829,55 @@ nav {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.photoPick {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  min-width: 0;
+}
+.photoLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.photoLine b,
+.face {
+  height: 44px;
+  width: 44px;
+  border-radius: 50%;
+  background: #ede9ff;
+  vertical-align: middle;
+  flex: none;
+}
+.photoLine b {
+  display: grid;
+  place-items: center;
+  font-size: 25px;
+}
+.join .photoLine button {
+  font-size: 14px;
+  padding: 8px 12px;
+  margin: 0;
+  height: 42px;
+}
+.photoPick small {
+  color: #625e79;
+  line-height: 1.45;
+}
+.photoPick [role="alert"] {
+  color: #a41632;
+}
+.rank .face {
+  width: 34px;
+  height: 34px;
+  margin-right: 4px;
+}
+.projection .face,
+.podium .face {
+  width: 52px;
+  height: 52px;
+}
+.hidePhoto {
+  padding: 7px;
+  min-width: 32px;
+}

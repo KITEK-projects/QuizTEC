@@ -181,7 +181,28 @@ test(
     await guest("join", { code, name: "fuck" }, 422);
     await guest("game/" + code, undefined, 403);
     assert.equal((await admin("game/" + code + "?host=1")).results.length, 0);
-    await guest("join", { code, name: "Иван" });
+    const pixels = Buffer.alloc(96 * 96 * 3, 128).toString("base64");
+    await guest(
+      "join",
+      { code, name: "Иван", photo: "data:image/svg+xml;base64,xxx" },
+      400,
+    );
+    await guest("join", { code, name: "Иван", photo: pixels, avatar: "🐸" });
+    const lobby = await guest("game/" + code);
+    const photo = lobby.results[0].photo;
+    assert(photo && !JSON.stringify(lobby).includes(pixels));
+    const photoPath = "avatar/" + code + "/" + photo;
+    await client()(photoPath, undefined, 403);
+    await mod(photoPath, undefined, 403);
+    await admin(photoPath);
+    await guest(photoPath);
+    await guest("removeAvatar", { code, name: "Иван" }, 403);
+    await mod("removeAvatar", { code, name: "Иван" }, 403);
+    await admin("removeAvatar", { code, name: "Иван" });
+    await guest(photoPath, undefined, 404);
+    const restored = (await guest("game/" + code)).results[0];
+    assert.equal(restored.avatar, "🐸");
+    assert.equal(restored.photo, undefined);
     await admin("start", { code });
     const state = await guest("game/" + code);
     assert.equal(state.title, original.title);
