@@ -238,6 +238,30 @@ function Credentials() {
   );
 }
 function Login({ setup }) {
+  const invite = new URLSearchParams(location.hash.slice(1)).get("invite");
+  if (invite)
+    return (
+      <main className="narrow">
+        <section>
+          <h2>Приглашение администратора</h2>
+          <p>
+            Придумайте свой логин и пароль. Вы получите доступ ко всем
+            викторинам, играм и результатам.
+          </p>
+          <form
+            onSubmit={submit(async (b) => {
+              await api("accept", { ...b, invite });
+              location.replace("/admin");
+            })}
+          >
+            <Credentials />
+            <button className="primary">Принять приглашение</button>
+          </form>
+          <a href="/admin">Войти в существующий аккаунт</a>
+        </section>
+      </main>
+    );
+
   return (
     <main className="narrow">
       <section>
@@ -275,6 +299,94 @@ function saveFile(name, data) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+function SecondAdmin({ second }) {
+  const [link, setLink] = useState("");
+  const [copied, setCopied] = useState(false);
+  return (
+    <section>
+      <h2>Второй администратор</h2>
+      <p>
+        Оба администратора управляют всеми викторинами, играми и модераторами.
+        История и результаты общие.
+      </p>
+      {second ? (
+        <div className="row">
+          <strong>
+            {second.login} ·{" "}
+            {second.disabled ? "Доступ закрыт" : "Доступ открыт"}
+          </strong>
+          <button
+            onClick={() =>
+              run(async () => {
+                if (
+                  !second.disabled &&
+                  !confirm(
+                    "Закрыть доступ второму администратору и завершить его сеансы?",
+                  )
+                )
+                  return;
+                await api("secondAccess", { disabled: !second.disabled });
+                location.reload();
+              })
+            }
+          >
+            {second.disabled ? "Вернуть доступ" : "Закрыть доступ"}
+          </button>
+        </div>
+      ) : (
+        <>
+          <p>
+            Отправьте ссылку лично преподавателю. Она действует 30 минут до
+            первой регистрации. Новая ссылка отменяет предыдущую.
+          </p>
+          {link && (
+            <label>
+              Одноразовая ссылка
+              <input readOnly value={link} onFocus={(e) => e.target.select()} />
+            </label>
+          )}
+          <div className="row">
+            <button
+              className="primary"
+              onClick={() =>
+                run(async () => {
+                  if (link) {
+                    await navigator.clipboard.writeText(link);
+                    setCopied(true);
+                  } else {
+                    const { invite } = await api("invite", {});
+                    setLink(location.origin + "/admin#invite=" + invite);
+                    setCopied(false);
+                  }
+                })
+              }
+            >
+              {link
+                ? copied
+                  ? "Скопировано"
+                  : "Скопировать ссылку"
+                : "Создать приглашение"}
+            </button>
+            <button
+              onClick={() =>
+                run(async () => {
+                  await api("invite", { cancel: true });
+                  setLink("");
+                  error("Приглашение отменено");
+                })
+              }
+            >
+              Отменить приглашение
+            </button>
+            <button onClick={() => location.reload()}>
+              Проверить регистрацию
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
 function Dashboard({ s }) {
   const [quizzes, refresh] = useState(s.quizzes),
     [report, setReport] = useState(),
@@ -303,7 +415,12 @@ function Dashboard({ s }) {
       </div>
       {admin && (
         <nav>
-          {["Викторины", "История", "Модераторы"].map((t) => (
+          {[
+            "Викторины",
+            "История",
+            "Модераторы",
+            ...(s.second !== undefined ? ["Администраторы"] : []),
+          ].map((t) => (
             <button
               key={t}
               className={tab === t ? "primary" : ""}
@@ -505,6 +622,8 @@ function Dashboard({ s }) {
               </section>
             ))}
         </>
+      ) : tab === "Администраторы" ? (
+        <SecondAdmin second={s.second} />
       ) : (
         <section>
           <h2>Новый модератор</h2>

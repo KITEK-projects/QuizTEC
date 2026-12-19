@@ -65,6 +65,10 @@ try {
     setup: env.SETUP_CODE,
   };
   await admin("login", credentials);
+  const teacher = client();
+  const account = { login: "teacher", password: randomUUID() };
+  const { invite } = await admin("invite", {});
+  await teacher("accept", { ...account, invite });
   const quiz = await admin("quiz", {
     quiz: {
       title: "Тест",
@@ -140,7 +144,14 @@ try {
   server = await start();
   assert.equal((await service(resultPath)).results[0].score, 105);
   assert.equal((await guests[0](path)).review.length, 2);
-  console.log("Перезапуск и результаты OK");
+  await teacher("login", account);
+  assert.equal((await teacher("state")).role, "admin");
+  await admin("login", {
+    login: credentials.login,
+    password: credentials.password,
+  });
+  assert.equal((await admin("state")).second.login, account.login);
+  console.log("Перезапуск, обе учётные записи и результаты OK");
 } finally {
   if (server && server.exitCode === null) {
     server.kill();

@@ -112,6 +112,37 @@ test(
     await admin("login", { login: "admin", password, setup: "test" });
     await admin("moderator", { login: "mod", password, group: "А" });
     await mod("login", { login: "mod", password });
+    const second = client();
+    const account = { login: "teacher", password: "teacher-test-123" };
+    await guest("invite", {}, 403);
+    await mod("invite", {}, 403);
+    await second("login", { ...account, setup: "test" }, 403);
+    const old = await admin("invite", {});
+    const { invite } = await admin("invite", {});
+    await second("accept", { ...account, invite: old.invite }, 403);
+    for (const login of ["admin", "mod"])
+      await second("accept", { ...account, login, invite }, 400);
+    await second("accept", { ...account, invite });
+    await guest("accept", { ...account, login: "third", invite }, 403);
+    await admin("invite", {}, 409);
+    await second("invite", {}, 403);
+    await second("secondAccess", { disabled: true }, 403);
+    await mod("secondAccess", { disabled: true }, 403);
+    await admin("moderator", { ...account, group: "А" }, 400);
+    assert.deepEqual((await admin("state")).second, {
+      login: "teacher",
+      disabled: false,
+    });
+    assert.equal((await mod("state")).second, undefined);
+    assert.equal((await second("state")).role, "admin");
+    const shared = await second("create", { id: "demo", group: "Б" });
+    await admin("finish", shared);
+    await admin("secondAccess", { disabled: true });
+    assert.equal((await second("state")).role, undefined);
+    await second("login", account, 403);
+    await admin("secondAccess", { disabled: false });
+    await second("login", account);
+    assert.equal((await second("state")).login, account.login);
     await mod("create", { id: "demo", group: "А" }, 403);
     await mod("scan", {}, 403);
     const path = join(dir, "a.json");

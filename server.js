@@ -43,6 +43,7 @@ if (!records.has("admin") && !process.env.SETUP_CODE)
 if (!records.has("quiz:demo"))
   await save("quiz:demo", { id: "demo", ...quiz.parse(demo) });
 const sessions = new Map();
+let invitation;
 setInterval(() => {
   for (const [id, s] of sessions)
     if (s.until <= Date.now()) sessions.delete(id);
@@ -165,6 +166,12 @@ app.get("/api/state", (req, res) => {
       .map(info);
     if (u.role === "admin") {
       result.quizzes = list("quiz").map(publicQuiz);
+      if (u === records.get("admin")) {
+        const second = records.get("secondAdmin");
+        result.second = second
+          ? { login: second.login, disabled: !!second.disabled }
+          : null;
+      }
       result.mods = list("mod").map(({ login, group, disabled }) => ({
         login,
         group,
@@ -350,6 +357,26 @@ app.post("/api/:action", async (req, res) => {
       res.clearCookie("guest");
       return {};
     }
+    if (req.user && req.user !== records.get(sessions.get(req.sid)?.key))
+      fail();
+    if (action === "invite" || action === "secondAccess") {
+      admin(req);
+      if (req.user !== records.get("admin")) fail();
+      const second = records.get("secondAdmin");
+      if (action === "invite") {
+        if (second) fail("Второй администратор уже зарегистрирован", 409);
+        invitation =
+          b.cancel === true
+            ? undefined
+            : { invite: token(), until: Date.now() + 30 * 60000 };
+        return invitation ?? {};
+      }
+      if (!second || typeof b.disabled !== "boolean") fail();
+      await save("secondAdmin", { ...second, disabled: b.disabled });
+      for (const [sid, v] of sessions)
+        if (v.key === "secondAdmin") sessions.delete(sid);
+      return {};
+    }
     if (action === "access") {
       admin(req);
       const key = "mod:" + str(b.login);
@@ -364,32 +391,49 @@ app.post("/api/:action", async (req, res) => {
       res.clearCookie("auth");
       return {};
     }
-    if (action === "login" || action === "moderator") {
-      const login = str(b.login),
-        key =
-          action === "moderator"
+    if (["login", "moderator", "accept"].includes(action)) {
+      const first = records.get("admin"),
+        second = records.get("secondAdmin");
+      if (action === "moderator") admin(req);
+      if (
+        action === "accept" &&
+        (!first ||
+          second ||
+          !invitation ||
+          invitation.until <= Date.now() ||
+          b.invite !== invitation.invite)
+      )
+        fail("Ссылка недействительна. Попросите новое приглашение.");
+      const login = str(b.login);
+      const existing =
+        first?.login === login
+          ? "admin"
+          : second?.login === login
+            ? "secondAdmin"
+            : "mod:" + login;
+      const key =
+        action === "accept"
+          ? "secondAdmin"
+          : action === "moderator"
             ? "mod:" + login
-            : !records.has("admin") || records.get("admin").login === login
+            : !first
               ? "admin"
-              : "mod:" + login;
-      if (action === "moderator") {
-        admin(req);
-        if (records.has(key) || login === req.user.login)
-          fail("Логин занят", 400);
-      }
-      if (action === "moderator" || !records.has("admin")) {
+              : existing;
+      if (action !== "login" || !first) {
         if (key === "admin" && b.setup !== setup)
           fail("Неверный код настройки");
+        if (records.has(existing)) fail("Логин занят", 400);
         if (str(b.password, 128).length < 8) fail("Минимум 8 символов", 400);
         const salt = token();
         await save(key, {
           login,
           salt,
           password: await hash(b.password, salt),
-          role: key === "admin" ? "admin" : "moderator",
-          group: key === "admin" ? null : str(b.group),
+          role: action === "moderator" ? "moderator" : "admin",
+          group: action === "moderator" ? str(b.group) : null,
         });
         if (action === "moderator") return {};
+        if (action === "accept") invitation = undefined;
       } else {
         const u = records.get(key);
         if (
