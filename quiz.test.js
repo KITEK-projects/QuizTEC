@@ -232,8 +232,51 @@ test(
     await admin("finish", room);
     const summary = await admin("v1/games/" + room.code + "/results");
     assert.deepEqual(summary.results, [
-      { name: "Иван", place: 1, score: 0.5, correct: 0 },
+      { name: "Иван", place: 1, score: 1, correct: 0 },
     ]);
+    await t.test(
+      "Команды, одно удвоение, реакции и скрытые результаты",
+      async () => {
+        const rival = client();
+        const challenge = await admin("create", {
+          id: "demo",
+          group: "Б",
+          fun: true,
+          teamCount: 2,
+          double: true,
+          reactions: true,
+          streak: true,
+          finale: true,
+        });
+        const path = "game/" + challenge.code;
+        const round = { ...challenge, round: 0 };
+        await guest("join", { ...challenge, name: "Лис", avatar: "🦊" });
+        await admin("start", challenge, 400);
+        await rival("join", { ...challenge, name: "Кот" });
+        await admin("start", challenge);
+        await client()("join", { ...challenge, name: "Опоздал" }, 409);
+        await guest("join", { ...challenge, name: "Лис" });
+        await guest("react", { ...round, emoji: "🔥" }, 403);
+        await guest("answer", { ...round, double: true, values: ["b"] });
+        await rival("answer", { ...round, values: ["a"] });
+        await guest("react", { ...round, emoji: "🔥" });
+        await guest("react", { ...round, emoji: "😂" }, 403);
+        const screen = await admin(path + "?host=screen");
+        assert.deepEqual(screen.results, []);
+        assert.deepEqual(screen.reactions, [{ emoji: "🔥", count: 1 }]);
+        assert(!screen.fastest && !screen.feedback && !screen.events);
+        assert.equal((await guest(path)).canDouble, false);
+        await admin("finish", challenge);
+        const final = await guest(path);
+        assert.equal(final.fastest.length, 1);
+        assert.equal(final.fastest[0].name, "Лис");
+        assert.equal(final.results[0].score, 200);
+        assert.notEqual(final.results[0].team, final.results[1].team);
+        assert.equal(final.results[0].avatar, "🦊");
+        assert.equal(final.feedback.boost, true);
+        assert(!JSON.stringify(final).includes("guest"));
+      },
+    );
     await mod("game/" + other.code, undefined, 403);
     await mod("v1/games/" + code + "/results", undefined, 403);
     await t.test(

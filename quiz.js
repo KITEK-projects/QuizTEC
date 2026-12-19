@@ -152,6 +152,15 @@ export function report(g) {
     const timed = answers.filter((a) => !a.skip && Number.isFinite(a.elapsed));
     return {
       text: q.text,
+      fastest: g.players
+        .flatMap((p) => {
+          const a = p.answers[p.order.indexOf(i)];
+          return a?.correct && Number.isFinite(a.elapsed)
+            ? [{ name: p.name, elapsed: a.elapsed }]
+            : [];
+        })
+        .sort((a, b) => a.elapsed - b.elapsed)
+        .slice(0, 3),
       points: cost(q, g.quiz.scoring),
       correct: answers.filter((a) => a.correct).length,
       skipped: answers.filter((a) => a.skip).length,
@@ -176,15 +185,19 @@ export function ranking(g) {
 export function advance(g) {
   const q = g.quiz;
   if (g.phase === "question") {
+    finishRound(g);
     g.phase = "reveal";
     g.end = Date.now() + 5000;
     return;
   }
-  if (++g.round >= q.questions.length) {
+  if (g.round + 1 >= q.questions.length) {
     g.phase = "finished";
     g.end = null;
     return;
   }
+  g.round++;
+  const places = new Map(ranking(g).map((r) => [r.name, r.place]));
+  for (const p of g.players) p.before = places.get(p.name);
   g.phase = "question";
   g.duration =
     1000 *
@@ -192,4 +205,87 @@ export function advance(g) {
       ? Math.max(...q.questions.map((x) => x.timeLimit))
       : q.questions[g.round].timeLimit);
   g.end = Date.now() + g.duration;
+}
+
+// Statistics use round indices, so a missing answer also breaks a streak.
+export function streak(p, round) {
+  let count = 0;
+  while (round >= 0 && p.answers[round--]?.correct) count++;
+  return count;
+}
+export function roundStats(g, rows, round) {
+  const fastest = [];
+  const players = new Map(g.players.map((p) => [p.name, p]));
+  for (const row of rows) {
+    const p = players.get(row.name);
+    const answer = p.answers[round];
+    row.streak = streak(p, round);
+    row.move = (p.before ?? row.place) - row.place;
+    if (answer?.correct && Number.isFinite(answer.elapsed))
+      fastest.push({ name: p.name, elapsed: answer.elapsed });
+  }
+  fastest.sort((a, b) => a.elapsed - b.elapsed);
+  return fastest.filter((x) => x.elapsed <= (fastest[2]?.elapsed ?? Infinity));
+}
+export function awards(g) {
+  const stats = g.players.map((p) => {
+    let best = 0,
+      run = 0,
+      time = Infinity,
+      margin = Infinity,
+      late = 0;
+    for (let i = 0; i < p.answers.length; i++) {
+      const a = p.answers[i];
+      run = a?.correct ? run + 1 : 0;
+      best = Math.max(best, run);
+      if (a?.correct) {
+        if (Number.isFinite(a.elapsed)) time = Math.min(time, a.elapsed);
+        if (Number.isFinite(a.remaining))
+          margin = Math.min(margin, a.remaining);
+        if (a.remaining <= 3000) late++;
+      }
+    }
+    const attempts = p.answers.filter((a) => a && !a.skip).length;
+    const accuracy =
+      attempts >= Math.max(3, Math.ceil(g.quiz.questions.length / 2))
+        ? Math.round((p.correct / attempts) * 100)
+        : 0;
+    return {
+      name: p.name,
+      best,
+      time,
+      margin,
+      late,
+      accuracy,
+      correct: p.correct,
+      comeback: p.comeback || 0,
+    };
+  });
+  const prizes = [];
+  function prize(title, key, min = 1, lower = false) {
+    const best = Math[lower ? "min" : "max"](...stats.map((p) => p[key]));
+    if (!Number.isFinite(best) || (lower ? best > min : best < min)) return;
+    const names = stats.filter((p) => p[key] === best).map((p) => p.name);
+    prizes.push({
+      title,
+      names,
+      value: lower ? (best / 1000).toFixed(3) + " с" : best,
+    });
+  }
+  prize("⚡ Флэш", "time", Infinity, true);
+  prize("🧠 Энциклопедия", "correct");
+  prize("🎯 Точность, %", "accuracy");
+  prize("🔥 На огне", "best", 3);
+  prize("🚀 Камбэк", "comeback");
+  prize("⏳ На тоненького", "margin", 1000, true);
+  prize("🗿 Невозмутимый", "late", 3);
+  prize("👑 Без единой ошибки", "correct", g.quiz.questions.length);
+  return prizes;
+}
+export function finishRound(g) {
+  const places = new Map(ranking(g).map((r) => [r.name, r.place]));
+  for (const p of g.players) {
+    const place = places.get(p.name);
+    p.comeback = Math.max(p.comeback || 0, (p.before ?? place) - place);
+  }
 }

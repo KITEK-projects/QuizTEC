@@ -129,6 +129,20 @@ export function Analysis({ game, send }) {
             Вопрос {i + 1} · верно {q.correct} из {q.answered} ответов
           </summary>
           <Rich text={q.text} images={q.images} />
+          {!!q.fastest?.length && (
+            <p>
+              ⚡ Быстрее всех ответили верно —{" "}
+              {q.fastest
+                .map(
+                  (x) =>
+                    x.name +
+                    " (" +
+                    (x.elapsed / 1000).toFixed(3).replace(".", ",") +
+                    " с)",
+                )
+                .join(", ")}
+            </p>
+          )}
           <p>
             Пропусков при уходе со страницы — {q.skipped}. Среднее время ответа
             — {q.seconds == null ? "нет данных" : q.seconds + " с"}.
@@ -182,7 +196,7 @@ export function Analysis({ game, send }) {
               type="number"
               min="0"
               max="10000000"
-              step="0.01"
+              step={game.integers ? "1" : "0.01"}
             />
             <input
               required

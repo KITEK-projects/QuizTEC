@@ -613,3 +613,219 @@ nav {
 .projection .questionKind {
   font-size: 0.7em;
 }
+.gameOptions {
+  flex: 1 0 100%;
+  width: 100%;
+  padding: 8px 14px;
+  background: #f6f5ff;
+  border-radius: 14px;
+}
+.gameOptions summary,
+.avatarPick summary {
+  cursor: pointer;
+  color: #5431c0;
+  font-weight: 750;
+}
+.perks,
+.roundResult,
+.fastest,
+.personal,
+.awards > div,
+.teamGrid > div {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.perks label,
+.boost,
+.clockLine,
+.clockLine b,
+.emotes,
+.fastest > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.avatarPick > div {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+.avatarPick label {
+  position: relative;
+  cursor: pointer;
+}
+.avatarPick input {
+  position: absolute;
+  opacity: 0;
+}
+.avatarPick span {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  font-size: 22px;
+  border-radius: 10px;
+}
+.avatarPick input:is(:checked, :focus-visible) + span {
+  outline: 2px solid var(--purple);
+  background: #eee9ff;
+}
+.clockLine {
+  margin: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+.clockLine > div {
+  overflow: hidden;
+  background: #ece9f8;
+  flex: 1;
+  height: 12px;
+  border-radius: 20px;
+}
+.clockLine i {
+  display: block;
+  height: 100%;
+  transform-origin: left center;
+  border-radius: 20px;
+}
+.clockLine b {
+  min-width: 76px;
+  justify-content: end;
+}
+.emotes {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.emotes button,
+.emotes b {
+  font-size: 20px;
+  padding: 6px 10px;
+}
+.roundResult {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  margin: 15px 0;
+  align-items: start;
+}
+.roundResult > b,
+.roundResult > span {
+  grid-column: 1/-1;
+}
+.personal,
+.fastest,
+.awards > div,
+.teamGrid > div {
+  border-radius: 16px;
+  padding: 16px;
+  background: #f2efff;
+}
+.personal {
+  background: #4527ac;
+  color: white;
+  align-self: stretch;
+}
+.personal strong {
+  font-size: 1.28em;
+}
+.fastest > div {
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.fastest b,
+.rank b {
+  white-space: nowrap;
+}
+.teamGrid,
+.awards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  margin: 16px 0;
+  gap: 10px;
+}
+.teamGrid > div {
+  background: #dbf8ec;
+  color: #104b36;
+}
+.rank small {
+  font-weight: bold;
+  font-size: 0.9em;
+}
+.gain {
+  color: #08724b;
+}
+.loss {
+  color: #aa2345;
+}
+.special,
+.boost {
+  background: #ffefbe;
+  color: #653d00;
+  padding: 8px 12px;
+  border-radius: 12px;
+}
+.podium > div[data-place="1"] {
+  background: #ffedaf;
+  color: #493112;
+}
+.sparks {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  z-index: 20;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sparks i {
+    position: absolute;
+    top: -18px;
+    width: 9px;
+    height: 16px;
+    animation: confetti 2.4s ease-in both;
+  }
+  .podium > div,
+  .emotes b,
+  .rank .gain,
+  .rank .loss {
+    animation: appear 0.38s ease-out both;
+  }
+  @keyframes confetti {
+    to {
+      transform: translate(24px, 110vh) rotate(650deg);
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}
+.row .perks input[type="checkbox"] {
+  flex: none;
+  min-width: 0;
+  margin: 0;
+}
+.perks label {
+  width: 100%;
+}
+.avatarPick input[type="radio"] {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  cursor: pointer;
+}
+.standings {
+  display: grid;
+  position: relative;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.standings .rank {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

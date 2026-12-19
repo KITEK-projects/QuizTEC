@@ -25,6 +25,7 @@ const server = spawn(process.execPath, ["server.js"], {
 try {
   for await (const line of server.stdout)
     if (line.toString().includes("готов")) break;
+  const errors = [];
   const page = async (width = 1280) => {
     const p = await (
       await browser.newContext({
@@ -33,7 +34,7 @@ try {
       })
     ).newPage();
     p.setDefaultTimeout(5000);
-    p.on("pageerror", console.log);
+    p.on("pageerror", (e) => errors.push(e.message));
     return p;
   };
   const click = (p, t) => p.getByText(t, { exact: true }).first().click();
@@ -117,7 +118,10 @@ try {
   await writeFile(dir + "/book.xlsx", zipSync(files));
   await click(h, "Перенести места в журнал XLSX");
   await h.locator('[accept=".xlsx"]').setInputFiles(dir + "/book.xlsx");
-  const pane = h.locator("details").first();
+  const pane = h
+    .locator("details")
+    .filter({ hasText: "Перенести места в журнал XLSX" })
+    .first();
   await pane.locator("input").nth(1).fill("B");
   await h.getByText(/Занятые ячейки/).waitFor();
   await pane.locator("input").last().fill("A");
@@ -139,6 +143,47 @@ try {
   await h.fill("input[name=reason]", "Тест");
   await click(h, "Изменить результат");
   await h.getByText("120 очк.").first().waitFor();
+  await teacher.goto(base + "/admin");
+  const mode = teacher
+    .locator("form")
+    .filter({ has: teacher.locator("[name=teamCount]") })
+    .first();
+  await mode.locator("summary").click();
+  await mode.locator("select[name=fun]").selectOption("on");
+  await mode.locator("select[name=teamCount]").selectOption("2");
+  await mode.locator("[name=group]").fill("Команды");
+  await mode.getByText("Создать игру").tap();
+  await teacher.waitForURL("**/host/*");
+  const teamCode = teacher.url().split("/").pop();
+  for (const [p, n] of [
+    [a, "Иван"],
+    [b, "Сергей"],
+  ]) {
+    await p.goto(base + "/join/" + teamCode);
+    await p.locator("summary").click();
+    await p.locator("[name=avatar]").nth(2).check();
+    await p.fill("[name=name]", n);
+    await p.locator("[name=name]").press("Enter");
+    await p.getByText(/Ваша команда/).waitFor();
+  }
+  await click(teacher, "Начать игру");
+  await a.getByText("object", { exact: true }).tap();
+  await a.locator("[name=double]").check();
+  await click(a, "Ответить");
+  await a.getByText("Ответ принят").waitFor();
+  await a.getByRole("button", { name: "🔥" }).tap();
+  await teacher.getByText("🔥 1").waitFor();
+  await a.getByText(/Самые быстрые верные ответы/).waitFor({ timeout: 20000 });
+  await a.getByText("Удвоение использовано").waitFor();
+  assert(
+    await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
+  await a.screenshot({ path: "output/playwright/round.png", fullPage: true });
+  await teacher.screenshot({
+    path: "output/playwright/team.png",
+    fullPage: true,
+  });
+  assert.deepEqual(errors, []);
   console.log("Проверка кабинета, игрового цикла, журнала и пересчёта OK");
 } finally {
   server.kill();

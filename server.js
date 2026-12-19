@@ -6,6 +6,7 @@ import {
   publicQuiz,
   forQuestion,
 } from "./media.js";
+import { avatars, teams, reactions, perks, special } from "./gameRules.js";
 import { cost } from "./scoring.js";
 import { hasProfanity } from "./profanity.js";
 import { scan } from "./scan.js";
@@ -31,6 +32,10 @@ import {
   answerPoints,
   ranking,
   advance,
+  streak,
+  roundStats,
+  awards,
+  finishRound,
 } from "./quiz.js";
 import demo from "./demo.json" with { type: "json" };
 const app = express(),
@@ -267,13 +272,57 @@ app.get("/api/game/:code", (req, res) => {
     answered: g.players.filter((x) => x.answers[g.round]).length,
   };
   if ((!host || screen) && g.phase === "question") data.results = [];
+  data.rules = g.rules ?? {};
+  data.special = special(g);
+  data.teamCount = g.teamCount || 0;
+  const byName = new Map(g.players.map((x) => [x.name, x]));
+  for (const row of data.results) {
+    const player = byName.get(row.name);
+    row.avatar = player.avatar;
+    row.team = player.team;
+  }
+  if (!host) {
+    data.team = p.team;
+    data.canDouble = !!g.rules?.double && !p.usedDouble;
+    data.reacted = p.answers[g.round]?.reaction;
+  }
+  if (g.rules?.reactions && ["question", "reveal"].includes(g.phase)) {
+    data.reactions = reactions
+      .map((emoji) => ({
+        emoji,
+        count: g.players.filter((x) => x.answers[g.round]?.reaction === emoji)
+          .length,
+      }))
+      .filter((x) => x.count);
+  }
+  if (g.phase === "reveal" || g.phase === "finished") {
+    const round = Math.min(g.round, g.quiz.questions.length - 1);
+    data.fastest = roundStats(g, data.results, round);
+    data.roundCorrect = g.players.filter(
+      (x) => x.answers[round]?.correct,
+    ).length;
+    if (g.phase === "finished") data.awards = awards(g);
+    if (!host) {
+      const a = p.answers[round];
+      if (a)
+        data.feedback = {
+          correct: a.correct,
+          earned: a.earned,
+          elapsed: a.skip ? undefined : a.elapsed,
+          bonus: a.bonus,
+          boost: a.boost,
+          base: a.base,
+          speed: a.speed,
+        };
+    }
+  }
   if (g.phase === "question" || g.phase === "reveal") {
     const i = host ? g.round : p.order[g.round];
     const q = g.quiz.questions[i];
     if (!host || !data.mixed) {
       const { text, type, options, correctAnswers } = q;
       data.question = {
-        points: cost(q, g.quiz.scoring),
+        points: cost(q, g.quiz.scoring) * (data.special ? 2 : 1),
         images: forQuestion(g.quiz, i),
         text,
         type,
@@ -290,6 +339,7 @@ app.get("/api/game/:code", (req, res) => {
   }
   if (host) {
     if (screen) return res.json(data);
+    data.integers = g.integers;
     data.events = g.events ?? [];
     if (g.phase === "finished")
       data.analysis = report(g).map((q, i) => ({
@@ -308,6 +358,7 @@ app.get("/api/game/:code", (req, res) => {
         : null;
     if (g.phase === "finished")
       data.review = p.order.map((i, round) => ({
+        elapsed: p.answers[round]?.skip ? undefined : p.answers[round]?.elapsed,
         earned: p.answers[round]?.earned,
         correct: p.answers[round]?.correct,
         images: forQuestion(g.quiz, i),
@@ -350,6 +401,7 @@ app.post("/api/scan", async (req, res) => {
 });
 app.post("/api/:action", async (req, res) => {
   if (!req.body || typeof req.body !== "object") fail("Ожидается JSON", 400);
+  const received = Date.now();
   const action = req.params.action,
     b = req.body;
   const result = await write(async () => {
@@ -493,8 +545,21 @@ app.post("/api/:action", async (req, res) => {
       do {
         code = String(randomInt(100000, 1000000));
       } while (records.has("game:" + code));
+      const teamCount = Number(b.teamCount ?? 0);
+      if (![0, 2, 3, 4].includes(teamCount))
+        fail("Выберите от двух до четырёх команд", 400);
+      const rules = Object.fromEntries(
+        Object.keys(perks).map((k) => [k, b.fun === true && b[k] === true]),
+      );
       await commit({
         code,
+        rules,
+        teamCount,
+        integers: true,
+        turboRound:
+          rules.turbo && test.questions.length > 1
+            ? randomInt(test.questions.length - 1)
+            : null,
         quiz: structuredClone(test),
         group: str(b.group),
         date: Date.now(),
@@ -518,7 +583,9 @@ app.post("/api/:action", async (req, res) => {
         fail("Проверьте участника и баллы", 400);
       if (p.score !== b.previous)
         fail("Счёт изменился, обновите страницу", 409);
-      const score = Math.round(b.score * 100) / 100;
+      const score = g.integers
+        ? Math.round(b.score)
+        : Math.round(b.score * 100) / 100;
       (g.events ??= []).push({
         time: Date.now(),
         name: p.name,
@@ -546,16 +613,37 @@ app.post("/api/:action", async (req, res) => {
           fail("Ник уже занят", 400);
         if (g.players.length >= 100) fail("Комната заполнена", 400);
         const guest = /^[a-f0-9]{48}$/.test(req.guest) ? req.guest : token();
-        g.players.push({ ...player(name, g.quiz), guest });
+        if (g.teamCount && g.phase !== "lobby")
+          fail("Команды уже сформированы", 409);
+        const team = g.teamCount
+          ? teams[g.players.length % g.teamCount]
+          : undefined;
+        const avatar = avatars.includes(b.avatar)
+          ? b.avatar
+          : avatars[g.players.length % avatars.length];
+        g.players.push({ ...player(name, g.quiz), guest, team, avatar });
         cookie(res, "guest", guest);
       }
+    } else if (action === "react") {
+      const a = g.players.find((x) => x.guest === req.guest)?.answers[g.round];
+      if (
+        !g.rules?.reactions ||
+        !a ||
+        a.skip ||
+        a.reaction ||
+        g.round !== b.round ||
+        !["question", "reveal"].includes(g.phase) ||
+        !reactions.includes(b.emoji)
+      )
+        fail();
+      a.reaction = b.emoji;
     } else if (action === "answer" || action === "skip") {
       const p = g.players.find((x) => x.guest === req.guest);
       if (
         !p ||
         g.phase !== "question" ||
         g.paused != null ||
-        Date.now() >= g.end ||
+        received >= g.end ||
         g.round !== b.round ||
         p.answers[g.round]
       )
@@ -572,12 +660,27 @@ app.post("/api/:action", async (req, res) => {
           ))
       )
         fail("Введите или выберите ответ", 400);
-      const remaining = Math.max(0, g.end - Date.now());
+      const remaining = Math.max(0, g.end - received);
       const duration = g.duration ?? q.timeLimit * 1000;
-      const earned = skip
-        ? 0
-        : answerPoints(q, b.values, g.quiz.scoring, remaining / duration);
       const correct = !skip && grade(q, b.values);
+      const boost = !skip && b.double === true;
+      if (boost && (!g.rules?.double || p.usedDouble))
+        fail("Удвоение недоступно", 409);
+      if (boost) p.usedDouble = true;
+      const factor = (special(g) ? 2 : 1) * (boost ? 2 : 1);
+      const raw = skip
+        ? 0
+        : answerPoints(q, b.values, g.quiz.scoring, remaining / duration) *
+          factor;
+      const bonus =
+        correct && g.rules?.streak && streak(p, g.round - 1) >= 2
+          ? Math.round(cost(q, g.quiz.scoring) * factor * 0.1)
+          : 0;
+      const earned = (g.integers ? Math.round(raw) : raw) + bonus;
+      const base = correct ? cost(q, g.quiz.scoring) * factor : undefined;
+      const speed = correct
+        ? Math.round((earned - base - bonus) * 100) / 100
+        : undefined;
       if (skip)
         (g.events ??= []).push({
           time: Date.now(),
@@ -591,6 +694,11 @@ app.post("/api/:action", async (req, res) => {
         skip,
         correct,
         earned,
+        bonus,
+        boost,
+        remaining,
+        base,
+        speed,
         elapsed: Math.max(0, duration - remaining),
       };
     } else {
@@ -608,9 +716,11 @@ app.post("/api/:action", async (req, res) => {
         else g.end += 10000;
       } else if (action === "next" && g.phase === "reveal" && g.paused == null)
         advance(g);
-      else if (action === "start" && g.phase === "lobby" && g.players.length)
+      else if (action === "start" && g.phase === "lobby" && g.players.length) {
+        if (g.players.length < g.teamCount)
+          fail("Дождитесь хотя бы одного игрока на команду", 400);
         advance(g);
-      else if (action === "pause" && g.end > Date.now() && g.paused == null)
+      } else if (action === "pause" && g.end > Date.now() && g.paused == null)
         g.paused = Math.max(0, g.end - Date.now());
       else if (action === "resume" && g.paused != null) {
         g.end = Date.now() + g.paused;
@@ -626,6 +736,7 @@ app.post("/api/:action", async (req, res) => {
           action: "Пропуск отменён",
         });
       } else if (action === "finish") {
+        if (g.phase === "question") finishRound(g);
         g.phase = "finished";
         g.end = null;
         delete g.paused;

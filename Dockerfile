@@ -3,13 +3,13 @@ WORKDIR /app
 COPY package*.json ./
 FROM base AS build
 RUN --mount=type=cache,target=/root/.npm npm ci
-COPY Excel.jsx Tools.jsx scoring.js Rich.jsx markdown.js index.html main.jsx style.css demo.json ./
+COPY Fun.jsx gameRules.js Excel.jsx Tools.jsx scoring.js Rich.jsx markdown.js index.html main.jsx style.css demo.json ./
 COPY public public
 RUN npm run build
 FROM base
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev && mkdir data && chown node:node data
 COPY --from=build /app/dist dist
-COPY scoring.js media.js markdown.js profanity.js scan.js db.js server.js quiz.js demo.json ./
+COPY gameRules.js scoring.js media.js markdown.js profanity.js scan.js db.js server.js quiz.js demo.json ./
 COPY scripts/backup.mjs scripts/backup.mjs
 USER node
 EXPOSE 3000

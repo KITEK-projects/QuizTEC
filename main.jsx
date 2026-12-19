@@ -1,3 +1,15 @@
+import {
+  GameOptions,
+  Avatar,
+  Sound,
+  Timer,
+  ReactionBar,
+  RoundResult,
+  TeamBoard,
+  Awards,
+  seconds,
+} from "./Fun.jsx";
+import { perks } from "./gameRules.js";
 import { Scoring, Price, Analysis } from "./Tools.jsx";
 import { cost } from "./scoring.js";
 import Excel from "./Excel.jsx";
@@ -14,7 +26,6 @@ import {
   Download,
   Play,
   Plus,
-  Clock3,
   CircleHelp,
   X,
 } from "lucide-react";
@@ -185,6 +196,7 @@ function Join() {
               />
             </div>
           </label>
+          <Avatar />
           {localStorage.nick && (
             <button
               className="forget"
@@ -564,9 +576,21 @@ function Dashboard({ s }) {
                   onSubmit={submit(
                     async (b) =>
                       (location.href =
-                        "/host/" + (await api("create", { id, ...b })).code),
+                        "/host/" +
+                        (
+                          await api("create", {
+                            id,
+                            group: b.group,
+                            teamCount: b.teamCount,
+                            fun: b.fun === "on",
+                            ...Object.fromEntries(
+                              Object.keys(perks).map((k) => [k, b[k] === "on"]),
+                            ),
+                          })
+                        ).code),
                   )}
                 >
+                  <GameOptions />
                   <input
                     list="groupNames"
                     name="group"
@@ -963,32 +987,71 @@ function Editor({ item, close }) {
   );
 }
 function Board({ g }) {
+  const board = React.useRef(null);
+  const old = React.useRef(new Map());
+  React.useLayoutEffect(() => {
+    if (
+      !board.current ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    const next = new Map();
+    for (const row of board.current.children) {
+      const prev = old.current.get(row.dataset.name);
+      const top = row.offsetTop;
+      next.set(row.dataset.name, top);
+      if (prev != null && prev !== top)
+        row.animate(
+          [
+            { transform: "translateY(" + (prev - top) + "px)" },
+            { transform: "translateY(0)" },
+          ],
+          { duration: 380, easing: "ease-out" },
+        );
+    }
+    old.current = next;
+  }, [g.results]);
+
   return (
-    <>
+    <div ref={board} className="standings">
       {g.results.map((p) => (
-        <div key={p.name} className={"rank" + (g.me === p.name ? " self" : "")}>
+        <div
+          data-name={p.name}
+          key={p.name}
+          className={"rank" + (g.me === p.name ? " self" : "")}
+        >
           <strong>{g.phase === "lobby" ? "•" : p.place}</strong>
           <span>
-            {p.name}
+            {p.avatar} {p.name} {p.team && "· " + p.team}
+            {p.streak >= 2 && <small> 🔥 {p.streak}</small>}
+            {!!p.move && (
+              <small className={p.move > 0 ? "gain" : "loss"}>
+                {" "}
+                {p.move > 0 ? "↑" : "↓"}
+                {Math.abs(p.move)}
+              </small>
+            )}
             {g.me === p.name ? " · вы" : ""}
           </span>
           {g.phase !== "lobby" && <b>{p.score} очк.</b>}
         </div>
       ))}
-    </>
+    </div>
   );
 }
 function Game() {
   const [problem, setProblem] = useState("");
   const [g, set] = useState(),
-    [now, tick] = useState(Date.now()),
+    [sound, setSound] = useState(false),
     [online, status] = useState(false);
   useEffect(() => {
-    let last = 0;
+    let last = 0,
+      pending;
     const socket = window.io();
     const sync = () =>
       run(async () => {
-        const seq = ++last;
+        const seq = ++last,
+          started = performance.now();
         let data;
         try {
           data = await api(
@@ -1001,7 +1064,20 @@ function Game() {
           if (seq === last) setProblem(e.message);
           return;
         }
-        if (seq === last) set({ ...data, offset: data.now - Date.now() });
+        if (seq === last) {
+          const deadline =
+            (started + performance.now()) / 2 + (data.end - data.now);
+          set((prev) => ({
+            ...data,
+            deadline:
+              prev &&
+              prev.end === data.end &&
+              prev?.paused === data.paused &&
+              Math.abs(prev.deadline - deadline) < 120
+                ? prev.deadline
+                : deadline,
+          }));
+        }
       });
     sync();
     socket.on("connect", () => {
@@ -1010,13 +1086,18 @@ function Game() {
       sync();
     });
     socket.on("disconnect", () => status(false));
-    socket.on("sync", sync);
+    socket.on("sync", () => {
+      pending ??= setTimeout(() => {
+        pending = undefined;
+        sync();
+      }, 65);
+    });
     const refresh = setInterval(sync, 10000);
-    const t = setInterval(() => tick(Date.now()), 250);
+
     return () => {
       socket.disconnect();
       clearInterval(refresh);
-      clearInterval(t);
+      clearTimeout(pending);
     };
   }, []);
   const send = (a, b = {}) =>
@@ -1060,11 +1141,23 @@ function Game() {
       )}
       <div className="row">
         <h2>{g.title}</h2>
+        <Sound g={g} enabled={sound} setSound={setSound} />
         <b>
           {g.group} · {id}
         </b>
       </div>
       {!online && <p>Восстанавливаем соединение…</p>}
+      {g.team && <b>Ваша команда · {g.team}</b>}
+      {lobby && Object.values(g.rules).some(Boolean) && (
+        <details className="gameOptions">
+          <summary>🎉 Правила игры</summary>
+          {Object.entries(g.rules)
+            .filter(([, v]) => v)
+            .map(([k]) => (
+              <p key={k}>{perks[k]}</p>
+            ))}
+        </details>
+      )}
       {lobby ? (
         <section className="middle">
           <h1>{presenter ? "Код игры " + id : "Ждём начала игры"}</h1>
@@ -1087,7 +1180,9 @@ function Game() {
                   </button>
                   <button
                     className="primary"
-                    disabled={!g.results.length}
+                    disabled={
+                      !g.results.length || g.results.length < g.teamCount
+                    }
                     onClick={() => send("start")}
                   >
                     Начать игру
@@ -1104,19 +1199,33 @@ function Game() {
       ) : done ? (
         <section>
           <h1>Итоги игры</h1>
+          <TeamBoard g={g} />
           {!!g.results.length && (
             <div className="podium">
               {g.results
                 .filter((p) => p.place <= 3)
-                .slice(0, 3)
+
                 .map((p) => (
-                  <div key={p.name}>
+                  <div
+                    key={p.name}
+                    style={{ animationDelay: (3 - p.place) * 0.26 + "s" }}
+                    data-place={p.place}
+                  >
                     <strong>{p.place} место</strong>
-                    <h2>{p.name}</h2>
+                    <h2>
+                      {p.avatar} {p.name}
+                    </h2>
                     {p.score} очк.
                   </div>
                 ))}
             </div>
+          )}
+          <Awards g={g} />
+          {g.fastest?.length > 0 && (
+            <details>
+              <summary>Последний раунд</summary>
+              <RoundResult g={g} />
+            </details>
           )}
           {host && g.results.length > 0 && <Excel g={g} />}
           {host && (
@@ -1137,19 +1246,11 @@ function Game() {
             <b>
               Ответили {g.answered} из {g.participants}
             </b>
-            <b>
-              <Clock3 size={16} />{" "}
-              {paused
-                ? "Пауза"
-                : Math.max(0, Math.ceil((g.end - now - g.offset) / 1000)) +
-                  " с"}
-            </b>
+            {g.special && <b className="special">⚡ {g.special} ×2</b>}
           </div>
-          <progress
-            aria-label="Время раунда"
-            max={g.phase === "question" ? (g.duration ?? 30000) : 5000}
-            value={paused ? g.paused : Math.max(0, g.end - now - g.offset)}
-          />
+          <Timer key={g.phase + g.round} g={g} sound={sound} />
+          {g.phase === "reveal" && <RoundResult g={g} />}
+          <ReactionBar g={g} send={send} />
           {g.question && (
             <b className="questionKind">
               {
@@ -1205,7 +1306,13 @@ function Game() {
           ) : g.answer ? (
             <p>{g.answer === "skip" ? "Вопрос пропущен" : "Ответ принят"}</p>
           ) : (
-            <Answer key={g.round} q={g.question} paused={paused} send={send} />
+            <Answer
+              double={g.canDouble}
+              key={g.round}
+              q={g.question}
+              paused={paused}
+              send={send}
+            />
           )}
           {host && (
             <div className="actions">
@@ -1234,6 +1341,7 @@ function Game() {
       {(g.phase !== "question" || host) && (
         <section>
           <h2>{lobby ? "Участники · " + g.results.length : "Рейтинг"}</h2>
+          {!done && <TeamBoard g={g} />}
           <Board g={g} />
         </section>
       )}
@@ -1249,6 +1357,7 @@ function Game() {
                   : r.correct === false
                     ? "Неполный или неверный ответ"
                     : "Нет ответа"}
+                {r.elapsed != null && " · " + seconds(r.elapsed)}
                 {r.earned != null ? " · " + r.earned + " очк." : ""}
               </b>
               <Rich text={r.text} images={r.images} game={id} />
@@ -1261,13 +1370,14 @@ function Game() {
     </main>
   );
 }
-function Answer({ q, send, paused }) {
+function Answer({ q, send, paused, double }) {
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         const d = new FormData(e.target);
         send("answer", {
+          double: d.has("double"),
           values:
             q.type === "matching"
               ? q.options.map((x, i) => d.get("pair" + i))
@@ -1303,6 +1413,12 @@ function Answer({ q, send, paused }) {
             )}
           </label>
         ))
+      )}
+      {double && (
+        <label className="boost">
+          <input type="checkbox" name="double" />
+          Удвоить очки за этот ответ · один раз за игру
+        </label>
       )}
       <button disabled={paused} className="primary">
         Ответить
