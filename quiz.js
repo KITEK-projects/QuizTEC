@@ -102,6 +102,20 @@ export function current(g, p) {
   return g.quiz.questions[p.order[g.round]];
 }
 const normalize = (s) => s.trim().toLowerCase();
+// Клиент отправляет пары в порядке левой колонки конкретного игрока.
+export function orderedPairs(q, order, values) {
+  if (
+    values.length !== order.length ||
+    new Set(values).size !== order.length ||
+    values.some((v) => !q.correctAnswers.includes(v))
+  )
+    return null;
+  const result = [];
+  order.forEach((original, i) => {
+    result[original] = values[i];
+  });
+  return result;
+}
 export function grade(q, values) {
   if (!Array.isArray(values) || !values.every((v) => typeof v === "string"))
     return false;

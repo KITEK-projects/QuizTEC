@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import {
   collect,
   storeImages,
@@ -35,6 +36,7 @@ import {
   player,
   current,
   grade,
+  orderedPairs,
   report,
   answerPoints,
   ranking,
@@ -97,8 +99,17 @@ function schedule(g) {
     ),
   );
 }
-async function commit(g, photo) {
+// Keep personal picks only until the round changes. Only totals go into the database.
+const currentPicks = new Map();
+async function commit(g, photo, pick) {
   await save("game:" + g.code, g);
+  if (g.phase === "finished" || currentPicks.get(g.code)?.round !== g.round)
+    currentPicks.delete(g.code);
+  if (pick) {
+    if (!currentPicks.has(g.code))
+      currentPicks.set(g.code, { round: g.round, byPlayer: new Map() });
+    currentPicks.get(g.code).byPlayer.set(pick.name, pick.values);
+  }
   if (photo) addPhoto(g.code, photo.name, photo.png);
   if (g.phase === "finished") expireRoom(g.code);
   schedule(g);
@@ -121,7 +132,24 @@ app.use((req, res, next) => {
   next();
 });
 app.get("/healthz", (req, res) => res.json({ ok: true }));
-app.use(express.static("dist"));
+async function sendPage(req, res) {
+  const host = req.get("host");
+  if (!host || !/^[a-z0-9.:[\]-]+$/i.test(host)) return res.sendStatus(400);
+  const scheme =
+    req.secure || process.env.COOKIE_SECURE === "true" ? "https" : "http";
+  const origin = scheme + "://" + host;
+  const path = /^\/join\/\d{6}$/.test(req.path) ? req.path : "/";
+  const html = await readFile("dist/index.html", "utf8");
+  res
+    .set("Cache-Control", "no-cache")
+    .send(
+      html
+        .replace("__QUIZ_ORIGIN__", origin)
+        .replace("__QUIZ_URL__", origin + path),
+    );
+}
+app.get(["/", "/index.html"], sendPage);
+app.use(express.static("dist", { index: false }));
 app.use("/api", (req, res, next) => {
   res.set("Cache-Control", "no-store");
   if (req.method === "POST" && (req.get("x-quiz") !== "1" || !req.is("json")))
@@ -277,6 +305,25 @@ app.get("/api/v1/games/:code/results", readResults, (req, res) => {
     fail("Игра ещё идёт", 409);
   res.json(info(g));
 });
+function breakdown(g, i, p) {
+  const tally = g.tallies?.[i];
+  if (!tally) return;
+  const q = g.quiz.questions[i];
+  const order = p ? p.options[i] : q.options.map((_, j) => j);
+  return {
+    total: tally.total,
+    options: order.map((j) => {
+      const option = q.options[j];
+      return {
+        ...option,
+        correct: q.correctAnswers.includes(option.id),
+        percent: tally.total
+          ? Math.round((tally.counts[j] * 1000) / tally.total) / 10
+          : 0,
+      };
+    }),
+  };
+}
 app.get("/api/game/:code", (req, res) => {
   const g = records.get("game:" + req.params.code);
   if (!g) fail("Комната не найдена", 404);
@@ -362,7 +409,10 @@ app.get("/api/game/:code", (req, res) => {
               : p.right[i].map((j) => correctAnswers[j])
             : [],
       };
-      if (g.phase === "reveal" && !data.mixed) data.solution = solution(q);
+      if (g.phase === "reveal" && !data.mixed) {
+        data.solution = solution(q);
+        data.breakdown = breakdown(g, i, host ? null : p);
+      }
     }
   }
   if (host) {
@@ -379,6 +429,11 @@ app.get("/api/game/:code", (req, res) => {
       .map((x) => x.name);
   } else {
     data.me = p.name;
+    data.picked = currentPicks.get(g.code)?.byPlayer.get(p.name);
+    data.myScore =
+      g.phase === "question"
+        ? p.score - (p.answers[g.round]?.earned ?? 0)
+        : p.score;
     data.answer = p.answers[g.round]?.skip
       ? "skip"
       : p.answers[g.round]
@@ -386,6 +441,7 @@ app.get("/api/game/:code", (req, res) => {
         : null;
     if (g.phase === "finished")
       data.review = p.order.map((i, round) => ({
+        breakdown: breakdown(g, i, p),
         elapsed: p.answers[round]?.skip ? undefined : p.answers[round]?.elapsed,
         earned: p.answers[round]?.earned,
         correct: p.answers[round]?.correct,
@@ -589,6 +645,11 @@ app.post("/api/:action", async (req, res) => {
             ? randomInt(test.questions.length - 1)
             : null,
         quiz: structuredClone(test),
+        tallies: test.questions.map((q) =>
+          q.type.endsWith("_choice")
+            ? { total: 0, counts: q.options.map(() => 0) }
+            : null,
+        ),
         group: str(b.group),
         date: Date.now(),
         phase: "lobby",
@@ -604,7 +665,7 @@ app.post("/api/:action", async (req, res) => {
       io.to(g.code).emit("sync");
       return {};
     }
-    let photo;
+    let photo, pick;
     if (g && action === "adjust") {
       admin(req);
       const p = g.players.find((x) => x.name === b.name);
@@ -673,7 +734,7 @@ app.post("/api/:action", async (req, res) => {
       )
         fail();
       a.reaction = b.emoji;
-    } else if (action === "answer" || action === "skip") {
+    } else if (action === "answer" || action === "skip" || action === "pass") {
       const p = g.players.find((x) => x.guest === req.guest);
       if (
         !p ||
@@ -685,7 +746,7 @@ app.post("/api/:action", async (req, res) => {
       )
         fail("Приём ответов закрыт", 409);
       const q = current(g, p),
-        skip = action === "skip";
+        skip = action !== "answer";
       if (
         !skip &&
         (!Array.isArray(b.values) ||
@@ -696,9 +757,31 @@ app.post("/api/:action", async (req, res) => {
           ))
       )
         fail("Введите или выберите ответ", 400);
+      const tally = g.tallies?.[p.order[g.round]];
+      if (!skip && tally) {
+        const picks = new Set(b.values);
+        const selected = q.options.map((o) => picks.has(o.id));
+        if (
+          picks.size !== b.values.length ||
+          selected.filter(Boolean).length !== picks.size ||
+          (q.type === "single_choice" && picks.size !== 1)
+        )
+          fail("Проверьте выбранные варианты", 400);
+        pick = { name: p.name, values: b.values };
+        tally.total++;
+        selected.forEach((v, j) => {
+          if (v) tally.counts[j]++;
+        });
+      }
       const remaining = Math.max(0, g.end - received);
       const duration = g.duration ?? q.timeLimit * 1000;
-      const correct = !skip && grade(q, b.values);
+      const values =
+        !skip && q.type === "matching"
+          ? orderedPairs(q, p.options[p.order[g.round]], b.values)
+          : b.values;
+      if (!skip && !values)
+        fail("Для каждого задания выберите отдельную пару", 400);
+      const correct = !skip && grade(q, values);
       const boost = !skip && b.double === true;
       if (boost && (!g.rules?.double || p.usedDouble))
         fail("Удвоение недоступно", 409);
@@ -706,7 +789,7 @@ app.post("/api/:action", async (req, res) => {
       const factor = (special(g) ? 2 : 1) * (boost ? 2 : 1);
       const raw = skip
         ? 0
-        : answerPoints(q, b.values, g.quiz.scoring, remaining / duration) *
+        : answerPoints(q, values, g.quiz.scoring, remaining / duration) *
           factor;
       const bonus =
         correct && g.rules?.streak && streak(p, g.round - 1) >= 2
@@ -722,7 +805,7 @@ app.post("/api/:action", async (req, res) => {
           time: Date.now(),
           round: g.round + 1,
           name: p.name,
-          action: "Страница скрыта",
+          action: action === "pass" ? "Вопрос пропущен" : "Страница скрыта",
         });
       p.score = Math.round((p.score + earned) * 100) / 100;
       if (correct) p.correct++;
@@ -778,15 +861,13 @@ app.post("/api/:action", async (req, res) => {
         delete g.paused;
       } else fail("Действие недоступно", 400);
     }
-    await commit(g, photo);
+    await commit(g, photo, pick);
     return { code: g.code };
   });
   res.json(result);
 });
 app.use("/api", (req, res) => res.sendStatus(404));
-app.get("/{*path}", (req, res) =>
-  res.sendFile("dist/index.html", { root: process.cwd() }),
-);
+app.get("/{*path}", sendPage);
 app.use((err, req, res, next) => {
   if (!err.status) console.error(err);
   res

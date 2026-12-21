@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { quiz, grade, player, answerPoints } from "./quiz.js";
+import { quiz, grade, orderedPairs, player, answerPoints } from "./quiz.js";
 import demo from "./demo.json" with { type: "json" };
 const multi = {
   type: "multiple_choice",
@@ -250,7 +250,22 @@ test(
     await admin("start", room);
     await guest("answer", { ...room, round: 0, values: ["б", "и"] });
     await guest("answer", { ...room, round: 0, values: ["а", "и"] }, 409);
+    const waiting = await guest("game/" + room.code);
+    assert(!waiting.breakdown && !waiting.solution);
+    assert.deepEqual(waiting.picked, ["б", "и"]);
+    assert.equal(
+      (await admin("game/" + room.code + "?host=screen")).picked,
+      undefined,
+    );
     await admin("finish", room);
+    const review = (await guest("game/" + room.code)).review[0];
+    assert.equal(review.breakdown.total, 1);
+    assert.deepEqual(
+      Object.fromEntries(
+        review.breakdown.options.map((o) => [o.id, o.percent]),
+      ),
+      { а: 0, б: 100, в: 0, и: 100 },
+    );
     const summary = await admin("v1/games/" + room.code + "/results");
     assert.deepEqual(summary.results, [
       { name: "Иван", place: 1, score: 1, correct: 0 },
@@ -453,4 +468,17 @@ test("Автоцена, ручная цена, бонус и доли за па�
     50,
   );
   assert.equal(answerPoints(pairs, ["8", "11", "1"]), 0);
+});
+
+test("Пары учитывают порядок игрока при полном и частичном зачёте", () => {
+  const q = { ...demo.questions[2], points: 90 };
+  const restore = (...v) => orderedPairs(q, [2, 0, 1], v);
+  assert(grade(q, restore("11", "8", "1")));
+  assert.equal(
+    answerPoints(q, restore("11", "1", "8"), { partialCredit: true }),
+    30,
+  );
+  assert.equal(restore("11", "8", "8"), null);
+  assert.equal(restore("11", "8"), null);
+  assert.equal(restore("11", "8", "нет"), null);
 });

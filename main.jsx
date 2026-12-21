@@ -18,6 +18,9 @@ import { Rich, readImage, portable } from "./Rich.jsx";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  WifiOff,
+  GripVertical,
+  Check,
   ArrowRight,
   UserRound,
   GraduationCap,
@@ -67,6 +70,32 @@ function submit(fn) {
     run(() => fn(data));
   };
 }
+function ProjectorNav() {
+  const [full, setFull] = useState(!!document.fullscreenElement);
+  useEffect(() => {
+    const changed = () => setFull(!!document.fullscreenElement);
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
+  return (
+    <nav className="projectorNav">
+      <a href={"/host/" + id}>← К управлению</a>
+      {document.fullscreenEnabled && (
+        <button
+          onClick={() =>
+            run(() =>
+              full
+                ? document.exitFullscreen()
+                : document.documentElement.requestFullscreen(),
+            )
+          }
+        >
+          {full ? "Выйти из полного экрана" : "Во весь экран"}
+        </button>
+      )}
+    </nav>
+  );
+}
 function App() {
   const [msg, set] = useState(""),
     [state, update] = useState();
@@ -91,17 +120,7 @@ function App() {
           QuizTEC
         </a>
         {screenMode ? (
-          <button
-            onClick={() =>
-              run(() =>
-                document.fullscreenElement
-                  ? document.exitFullscreen()
-                  : document.documentElement.requestFullscreen(),
-              )
-            }
-          >
-            Во весь экран
-          </button>
+          <ProjectorNav />
         ) : page ? (
           <a href={host ? "/admin" : "/"}>
             {host ? "В кабинет" : "На главную"}
@@ -992,7 +1011,56 @@ function Editor({ item, close }) {
     </form>
   );
 }
-function Board({ g, send }) {
+const topSize = 10;
+function LiveBoard({ g, send }) {
+  const [expanded, expand] = useState(false);
+  const container = React.useRef(null);
+  const done = g.phase === "finished";
+  const me = g.results.find((p) => p.name === g.me);
+  const long = g.results.length > topSize;
+  const full = expanded || !long;
+  const canExpand = long && !screenMode && (done || host);
+  const findMe = () => {
+    expand(true);
+    requestAnimationFrame(() => {
+      const row = container.current?.querySelector(".rank.self");
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({
+        block: "center",
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
+      });
+    });
+  };
+  return (
+    <div ref={container} className="liveBoard">
+      {done && me && (
+        <div className="myPlace">
+          <div>
+            <strong>
+              Ваше место · {me.place} из {g.results.length}
+            </strong>
+            <span>
+              {me.name} · {me.score} очк.
+            </span>
+          </div>
+          <button onClick={findMe}>Найти себя</button>
+        </div>
+      )}
+      <div className="row">
+        <h2>{full ? "Рейтинг" : "Топ-10"}</h2>
+        {canExpand && (
+          <button aria-expanded={expanded} onClick={() => expand(!expanded)}>
+            {expanded ? "Свернуть до топ-10" : "Показать весь рейтинг"}
+          </button>
+        )}
+      </div>
+      <Board g={g} send={send} limit={full ? undefined : topSize} />
+    </div>
+  );
+}
+function Board({ g, send, limit }) {
   const board = React.useRef(null);
   const old = React.useRef(new Map());
   React.useLayoutEffect(() => {
@@ -1016,12 +1084,13 @@ function Board({ g, send }) {
         );
     }
     old.current = next;
-  }, [g.results]);
+  }, [g.results, limit]);
 
   return (
     <div ref={board} className="standings">
-      {g.results.map((p) => (
+      {g.results.slice(0, limit).map((p) => (
         <div
+          tabIndex={g.me === p.name ? -1 : undefined}
           data-name={p.name}
           key={p.name}
           className={"rank" + (g.me === p.name ? " self" : "")}
@@ -1064,11 +1133,18 @@ function Game() {
   const [problem, setProblem] = useState("");
   const [g, set] = useState(),
     [sound, setSound] = useState(false),
-    [online, status] = useState(false);
+    [connection, status] = useState("connecting"),
+    [stale, setStale] = useState(false);
   useEffect(() => {
     let last = 0,
       pending;
     const socket = window.io();
+    let notice;
+    const lost = () => {
+      clearTimeout(notice);
+      status("lost");
+    };
+    window.addEventListener("offline", lost);
     const sync = () =>
       run(async () => {
         const seq = ++last,
@@ -1080,12 +1156,16 @@ function Game() {
               id +
               (host ? "?host=1" : screenMode ? "?host=screen" : ""),
           );
-          setProblem("");
         } catch (e) {
-          if (seq === last) setProblem(e.message);
+          if (seq === last) {
+            if (e.status && e.status < 500) setProblem(e.message);
+            else setStale(true);
+          }
           return;
         }
         if (seq === last) {
+          setStale(false);
+          setProblem("");
           const deadline =
             (started + performance.now()) / 2 + (data.end - data.now);
           set((prev) => ({
@@ -1103,10 +1183,24 @@ function Game() {
     sync();
     socket.on("connect", () => {
       socket.emit("watch", id);
-      status(true);
+      status((prev) => (prev === "lost" ? "restored" : "online"));
+      notice = setTimeout(() => status("online"), 2600);
       sync();
     });
-    socket.on("disconnect", () => status(false));
+    socket.on("connect_error", lost);
+    socket.on("disconnect", (reason) => {
+      lost();
+      if (reason === "io server disconnect") socket.connect();
+    });
+    const resume = () => {
+      if (socket.connected) {
+        status("restored");
+        clearTimeout(notice);
+        notice = setTimeout(() => status("online"), 2600);
+      } else socket.connect();
+      sync();
+    };
+    window.addEventListener("online", resume);
     socket.on("sync", () => {
       pending ??= setTimeout(() => {
         pending = undefined;
@@ -1116,6 +1210,10 @@ function Game() {
     const refresh = setInterval(sync, 10000);
 
     return () => {
+      window.removeEventListener("offline", lost);
+      window.removeEventListener("online", resume);
+      clearTimeout(notice);
+      socket.removeAllListeners();
       socket.disconnect();
       clearInterval(refresh);
       clearTimeout(pending);
@@ -1137,6 +1235,9 @@ function Game() {
     document.addEventListener("visibilitychange", hidden);
     return () => document.removeEventListener("visibilitychange", hidden);
   }, [g]);
+  useEffect(() => {
+    if (!presenter && g?.phase === "question") window.scrollTo(0, 0);
+  }, [g?.round, g?.phase]);
   if (problem)
     return (
       <main className="narrow">
@@ -1148,7 +1249,21 @@ function Game() {
         </section>
       </main>
     );
-  if (!g) return <main>Подключение…</main>;
+  const banner =
+    connection === "lost" || stale ? (
+      <div role="alert" className="linkNotice">
+        <WifiOff size={20} />
+        {connection === "lost"
+          ? "Связь потеряна. Переподключаемся…"
+          : "Не удалось обновить игру. Повторяем запрос…"}
+      </div>
+    ) : connection === "restored" ? (
+      <div role="status" className="linkNotice restored">
+        <Check size={20} />
+        Связь восстановлена
+      </div>
+    ) : null;
+  if (!g) return <main>{banner || "Подключение…"}</main>;
   const url = location.origin + "/join/" + id,
     paused = g.paused != null,
     lobby = g.phase === "lobby",
@@ -1167,7 +1282,7 @@ function Game() {
           {g.group} · {id}
         </b>
       </div>
-      {!online && <p>Восстанавливаем соединение…</p>}
+      {banner}
       {g.team && <b>Ваша команда · {g.team}</b>}
       {lobby && Object.values(g.rules).some(Boolean) && (
         <details className="gameOptions">
@@ -1221,26 +1336,28 @@ function Game() {
         <section>
           <h1>Итоги игры</h1>
           <TeamBoard g={g} />
-          {!!g.results.length && (
-            <div className="podium">
-              {g.results
-                .filter((p) => p.place <= 3)
+          {!!g.results.length &&
+            g.results.filter((p) => p.place <= 3).length <= topSize && (
+              <div className="podium">
+                {g.results
+                  .filter((p) => p.place <= 3)
 
-                .map((p) => (
-                  <div
-                    key={p.name}
-                    style={{ animationDelay: (3 - p.place) * 0.26 + "s" }}
-                    data-place={p.place}
-                  >
-                    <strong>{p.place} место</strong>
-                    <h2>
-                      <Face player={p} code={g.code} /> {p.name}
-                    </h2>
-                    {p.score} очк.
-                  </div>
-                ))}
-            </div>
-          )}
+                  .map((p) => (
+                    <div
+                      key={p.name}
+                      style={{ animationDelay: (3 - p.place) * 0.26 + "s" }}
+                      data-place={p.place}
+                    >
+                      <strong>{p.place} место</strong>
+                      <h2>
+                        <Face player={p} code={g.code} /> {p.name}
+                      </h2>
+                      {p.score} очк.
+                    </div>
+                  ))}
+              </div>
+            )}
+          <LiveBoard g={g} send={send} />
           <Awards g={g} />
           {g.fastest?.length > 0 && (
             <details>
@@ -1259,19 +1376,24 @@ function Game() {
           )}
         </section>
       ) : (
-        <section>
-          <div className="row">
-            <b>
-              Раунд {g.round + 1} из {g.total}
-            </b>
-            <b>
-              Ответили {g.answered} из {g.participants}
-            </b>
-            {g.special && <b className="special">⚡ {g.special} ×2</b>}
+        <section className="roundSheet">
+          <div className="roundHead">
+            <div className="row">
+              <b>
+                Раунд {g.round + 1} из {g.total}
+              </b>
+              <b>
+                Ответили {g.answered} из {g.participants}
+              </b>
+              {g.special && <b className="special">⚡ {g.special} ×2</b>}
+            </div>
+            <Timer key={g.phase + g.round} g={g} sound={sound} />
+            {!presenter && (
+              <div className="myTotal">
+                <b>Ваш результат · {g.myScore}</b>
+              </div>
+            )}
           </div>
-          <Timer key={g.phase + g.round} g={g} sound={sound} />
-          {g.phase === "reveal" && <RoundResult g={g} />}
-          <ReactionBar g={g} send={send} />
           {g.question && (
             <b className="questionKind">
               {
@@ -1296,7 +1418,9 @@ function Game() {
               <h2>Индивидуальные вопросы</h2>
             )}
           </div>
-          {g.phase === "reveal" ? (
+          {g.question?.type.endsWith("_choice") ? (
+            <Choices key={g.round} g={g} paused={paused} send={send} />
+          ) : g.phase === "reveal" ? (
             g.solution ? (
               <div>
                 <strong>Правильный ответ</strong>
@@ -1318,11 +1442,6 @@ function Game() {
               {g.question?.right.length > 0 && (
                 <b>{g.question.right.join(" · ")}</b>
               )}
-              {g.skipped?.map((name) => (
-                <button key={name} onClick={() => send("restore", { name })}>
-                  Вернуть вопрос · {name}
-                </button>
-              ))}
             </>
           ) : g.answer ? (
             <p>{g.answer === "skip" ? "Вопрос пропущен" : "Ответ принят"}</p>
@@ -1335,6 +1454,15 @@ function Game() {
               send={send}
             />
           )}
+          {host &&
+            g.phase === "question" &&
+            g.skipped?.map((name) => (
+              <button key={name} onClick={() => send("restore", { name })}>
+                Вернуть вопрос · {name}
+              </button>
+            ))}
+          <ReactionBar g={g} send={send} />
+          {g.phase === "reveal" && <RoundResult g={g} />}
           {host && (
             <div className="actions">
               <button
@@ -1359,11 +1487,17 @@ function Game() {
           Завершить игру
         </button>
       )}
-      {(g.phase !== "question" || host) && (
+      {!done && (g.phase !== "question" || host) && (
         <section>
-          <h2>{lobby ? "Участники · " + g.results.length : "Рейтинг"}</h2>
-          {!done && <TeamBoard g={g} />}
-          <Board g={g} send={send} />
+          <TeamBoard g={g} />
+          {lobby ? (
+            <>
+              <h2>Участники · {g.results.length}</h2>
+              <Board g={g} send={send} />
+            </>
+          ) : (
+            <LiveBoard g={g} send={send} />
+          )}
         </section>
       )}
       {host && done && <Analysis game={g} send={send} />}
@@ -1382,8 +1516,14 @@ function Game() {
                 {r.earned != null ? " · " + r.earned + " очк." : ""}
               </b>
               <Rich text={r.text} images={r.images} game={id} />
-              <strong>Правильный ответ</strong>
-              <Rich text={r.solution} images={r.images} game={id} />
+              {r.breakdown ? (
+                <Distribution stats={r.breakdown} images={r.images} />
+              ) : (
+                <>
+                  <strong>Правильный ответ</strong>
+                  <Rich text={r.solution} images={r.images} game={id} />
+                </>
+              )}
             </div>
           ))}
         </section>
@@ -1391,59 +1531,356 @@ function Game() {
     </main>
   );
 }
+function Distribution({ stats, images, chosen = [] }) {
+  return (
+    <div className="choiceList">
+      {stats.options.map((o, i) => {
+        const mine = chosen.includes(o.id);
+        return (
+          <div
+            className={
+              "choiceLine resultLine " +
+              (o.correct ? "correctChoice" : "wrongChoice") +
+              (mine ? " ownPick" : "")
+            }
+            key={o.id}
+          >
+            <i
+              aria-hidden
+              className="share"
+              style={{ width: o.percent + "%" }}
+            />
+            <span
+              className="letter"
+              aria-label={o.correct ? "Верный вариант" : "Неверный вариант"}
+            >
+              {o.correct ? (
+                <Check size={19} />
+              ) : mine ? (
+                <X size={18} />
+              ) : (
+                String.fromCharCode(65 + i)
+              )}
+            </span>
+            <div>
+              <Rich text={o.text} images={images} game={id} />
+              {mine && <small>Ваш выбор</small>}
+            </div>
+            <strong>{o.percent.toLocaleString("ru-RU")}%</strong>
+          </div>
+        );
+      })}
+      <small>
+        {stats.total
+          ? "Доля выбравших вариант среди ответивших · " + stats.total
+          : "Никто не ответил"}
+      </small>
+    </div>
+  );
+}
+function Choices({ g, paused, send }) {
+  const q = g.question,
+    reveal = g.phase === "reveal",
+    locked = presenter || !!g.answer || reveal;
+  const [draft, select] = useState([]);
+  const chosen = locked ? (g.picked ?? []) : draft;
+  const multi = q.type === "multiple_choice";
+  const [pending, setPending] = useState(false);
+  const blocked = locked || pending || paused;
+  const submitChoice = async (e) => {
+    e.preventDefault();
+    if (blocked || !chosen.length) return;
+    const boost = e.nativeEvent.submitter?.name === "double";
+    setPending(true);
+    try {
+      await api("answer", {
+        code: id,
+        round: g.round,
+        values: chosen,
+        double: boost,
+      });
+    } catch (err) {
+      error(err.message);
+      setPending(false);
+    }
+  };
+  useEffect(() => {
+    if (g.answer === "skip") {
+      select([]);
+      setPending(false);
+    }
+  }, [g.answer]);
+  return (
+    <>
+      {reveal && g.breakdown ? (
+        <Distribution stats={g.breakdown} images={q.images} chosen={chosen} />
+      ) : (
+        <form className="choiceList" onSubmit={submitChoice}>
+          {q.options.map((o, i) => {
+            const checked = chosen.includes(o.id);
+            return (
+              <label
+                className={
+                  "choiceLine" +
+                  (checked ? " selectedChoice" : "") +
+                  (blocked ? " locked" : "")
+                }
+                key={o.id}
+              >
+                {!locked && (
+                  <input
+                    name="value"
+                    disabled={blocked}
+                    type={multi ? "checkbox" : "radio"}
+                    checked={checked}
+                    value={o.id}
+                    onChange={() =>
+                      select(
+                        !multi
+                          ? [o.id]
+                          : checked
+                            ? chosen.filter((v) => v !== o.id)
+                            : [...chosen, o.id],
+                      )
+                    }
+                  />
+                )}
+                <span className="letter" aria-hidden>
+                  {String.fromCharCode(65 + i)}
+                </span>
+                <Rich text={o.text} images={q.images} game={id} />
+                {checked && (
+                  <Check
+                    className="choiceCheck"
+                    size={18}
+                    strokeWidth={3}
+                    aria-label="Выбрано"
+                  />
+                )}
+              </label>
+            );
+          })}
+          {!locked && (
+            <>
+              <SubmitButtons
+                double={g.canDouble}
+                disabled={blocked || !chosen.length}
+                count={chosen.length}
+              />
+              <Pass paused={blocked} send={send} />
+            </>
+          )}
+        </form>
+      )}
+      {!presenter && !reveal && g.answer && (
+        <div className="answerStatus" role="status">
+          {g.answer === "skip" ? "Вопрос пропущен" : "Ответ принят"}
+        </div>
+      )}
+      {reveal && !presenter && (
+        <div
+          role="status"
+          className={
+            "answerStatus " +
+            (g.feedback?.correct
+              ? "good"
+              : g.feedback?.earned
+                ? "partial"
+                : "bad")
+          }
+        >
+          {g.feedback?.correct ? <Check size={19} /> : <X size={18} />}
+          {g.feedback?.correct
+            ? "Правильный ответ"
+            : g.feedback?.earned
+              ? "Частично верно"
+              : g.feedback?.elapsed != null
+                ? "Неверный ответ"
+                : "Нет ответа"}{" "}
+          · +{g.feedback?.earned ?? 0} очк.
+        </div>
+      )}
+      {reveal &&
+        !g.breakdown &&
+        (g.solution ? (
+          <Rich text={g.solution} images={q.images} game={id} />
+        ) : (
+          <p>Разбор после игры</p>
+        ))}
+    </>
+  );
+}
+function Pass({ paused, send }) {
+  return (
+    <button
+      type="button"
+      className="passChoice"
+      disabled={paused}
+      onClick={() => {
+        if (confirm("Пропустить вопрос без начисления очков?")) send("pass");
+      }}
+    >
+      Пропустить <ArrowRight size={16} />
+    </button>
+  );
+}
+function SubmitButtons({ double, disabled, count }) {
+  return (
+    <div className="answerActions">
+      <button type="submit" className="submitChoice" disabled={disabled}>
+        <span>Ответить</span>
+        {count != null && <small>Выбрано · {count}</small>}
+      </button>
+      {double && (
+        <button
+          type="submit"
+          name="double"
+          className="submitChoice boost"
+          disabled={disabled}
+        >
+          <span>Ответить ×2</span>
+          <small>Раз за игру</small>
+        </button>
+      )}
+    </div>
+  );
+}
+function Matching({ q, pairs, change, paused }) {
+  const [selected, select] = useState(null);
+  const [drag, move] = useState(null);
+  const start = React.useRef(null);
+  const dragged = React.useRef(false);
+  const assign = (i, value) => {
+    if (paused) return;
+    change(
+      pairs.map((v, j) =>
+        i === j ? value : value !== null && v === value ? pairs[i] : v,
+      ),
+    );
+    select(null);
+  };
+  const target = (e) =>
+    document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-pair]")
+      ?.dataset.pair;
+  return (
+    <>
+      <small>
+        Перетащите ответ справа на задание слева или нажмите сначала на ответ,
+        затем на задание.
+      </small>
+      <div className="pairs">
+        {q.options.map((o, i) => {
+          const value = q.right[i],
+            used = pairs.indexOf(value);
+          return (
+            <React.Fragment key={o.id}>
+              <button
+                type="button"
+                className="pairTarget"
+                disabled={paused}
+                data-pair={i}
+                data-over={drag?.over === String(i)}
+                onClick={() => assign(i, selected)}
+              >
+                <Rich text={o.text} images={q.images} game={id} />
+                <span>{pairs[i] ?? "Выберите пару"}</span>
+              </button>
+              <button
+                type="button"
+                className="pairPiece"
+                disabled={paused}
+                aria-pressed={selected === value}
+                data-used={used >= 0}
+                onPointerDown={(e) => {
+                  if (!e.isPrimary || e.button !== 0) return;
+                  dragged.current = false;
+                  start.current = { x: e.clientX, y: e.clientY };
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={(e) => {
+                  if (
+                    !start.current ||
+                    !e.currentTarget.hasPointerCapture(e.pointerId)
+                  )
+                    return;
+                  if (
+                    !dragged.current &&
+                    Math.hypot(
+                      e.clientX - start.current.x,
+                      e.clientY - start.current.y,
+                    ) < 6
+                  )
+                    return;
+                  dragged.current = true;
+                  move({ value, x: e.clientX, y: e.clientY, over: target(e) });
+                }}
+                onPointerUp={(e) => {
+                  if (!start.current || !e.isPrimary) return;
+                  const over = target(e);
+                  if (dragged.current && over != null)
+                    assign(Number(over), value);
+                  start.current = null;
+                  move(null);
+                }}
+                onLostPointerCapture={() => {
+                  start.current = null;
+                  move(null);
+                }}
+                onClick={(e) => {
+                  if (e.detail && dragged.current) return;
+                  select(selected === value ? null : value);
+                }}
+              >
+                {used >= 0 ? <Check size={17} /> : <GripVertical size={17} />}
+                <span>{value}</span>
+              </button>
+            </React.Fragment>
+          );
+        })}
+      </div>
+      {drag && (
+        <div
+          aria-hidden
+          className="pairGhost"
+          style={{ left: drag.x, top: drag.y }}
+        >
+          {drag.value}
+        </div>
+      )}
+    </>
+  );
+}
 function Answer({ q, send, paused, double }) {
+  const [pairs, change] = useState(() => q.options.map(() => null));
+  const matching = q.type === "matching";
+  const disabled = paused || (matching && pairs.includes(null));
   return (
     <form
+      className="choiceList"
       onSubmit={(e) => {
         e.preventDefault();
-        const d = new FormData(e.target);
+        if (disabled) return;
         send("answer", {
-          double: d.has("double"),
-          values:
-            q.type === "matching"
-              ? q.options.map((x, i) => d.get("pair" + i))
-              : d.getAll("value"),
+          double: e.nativeEvent.submitter?.name === "double",
+          values: matching
+            ? pairs
+            : new FormData(e.currentTarget).getAll("value"),
         });
       }}
     >
-      {q.type === "text" ? (
-        <input name="value" placeholder="Ваш ответ" maxLength={500} required />
+      {matching ? (
+        <Matching q={q} pairs={pairs} change={change} paused={paused} />
       ) : (
-        q.options.map((o, i) => (
-          <label className="option" key={o.id}>
-            {q.type === "matching" ? (
-              <>
-                <Rich text={o.text} images={q.images} game={id} />
-                <select required name={"pair" + i}>
-                  <option value="">Выберите пару</option>
-                  {q.right.map((v) => (
-                    <option key={v}>{v}</option>
-                  ))}
-                </select>
-              </>
-            ) : (
-              <>
-                <input
-                  name="value"
-                  type={q.type === "single_choice" ? "radio" : "checkbox"}
-                  value={o.id}
-                  required={q.type === "single_choice"}
-                />
-                <Rich text={o.text} images={q.images} game={id} />
-              </>
-            )}
-          </label>
-        ))
+        <input
+          name="value"
+          placeholder="Ваш ответ"
+          maxLength={500}
+          required
+          disabled={paused}
+        />
       )}
-      {double && (
-        <label className="boost">
-          <input type="checkbox" name="double" />
-          Удвоить очки за этот ответ · один раз за игру
-        </label>
-      )}
-      <button disabled={paused} className="primary">
-        Ответить
-      </button>
+      <SubmitButtons double={double} disabled={disabled} />
+      <Pass paused={paused} send={send} />
     </form>
   );
 }

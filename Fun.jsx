@@ -70,7 +70,7 @@ async function thumbnail(file) {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 96;
     const ctx = canvas.getContext("2d", { alpha: false });
-    ctx.fillStyle = "#f1edff";
+    ctx.fillStyle = "#e5f4ff";
     ctx.fillRect(0, 0, 96, 96);
     const side = Math.min(image.width, image.height);
     ctx.imageSmoothingQuality = "high";
@@ -297,7 +297,15 @@ export function Timer({ g, sound }) {
         <i ref={bar} />
       </div>
       <b>
-        <Clock3 size={16} />
+        {g.phase === "reveal" ? (
+          g.round + 1 === g.total ? (
+            "Итоги через"
+          ) : (
+            "Далее через"
+          )
+        ) : (
+          <Clock3 size={16} />
+        )}
         <span ref={counter} />
       </b>
     </div>

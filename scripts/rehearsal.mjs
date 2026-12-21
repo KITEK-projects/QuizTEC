@@ -115,7 +115,7 @@ try {
     await late("answer", { ...shortRoom, round: 0, values: ["а"] }, 409);
     const reveal = await late("game/" + shortRoom.code);
     assert.equal(reveal.phase, "reveal");
-    assert(!reveal.solution);
+    assert(!reveal.solution && !reveal.breakdown);
     await admin("next", shortRoom);
     assert.equal((await late("game/" + shortRoom.code)).round, 1);
     await admin("finish", shortRoom);
@@ -143,7 +143,15 @@ try {
   await once(server, "exit");
   server = await start();
   assert.equal((await service(resultPath)).results[0].score, 105);
-  assert.equal((await guests[0](path)).review.length, 2);
+  const finalReview = (await guests[0](path)).review;
+  assert.equal(finalReview.length, 2);
+  assert.equal(
+    finalReview.reduce((n, x) => n + x.breakdown.total, 0),
+    guests.length,
+  );
+  for (const item of finalReview)
+    if (item.breakdown.total)
+      assert.equal(item.breakdown.options.find((o) => o.correct).percent, 100);
   await teacher("login", account);
   assert.equal((await teacher("state")).role, "admin");
   await admin("login", {
